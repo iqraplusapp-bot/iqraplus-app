@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useState, useCallback, type ReactNode } from 'react';
+import React, { createContext, useContext, useEffect, useState, useCallback, useRef, type ReactNode } from 'react';
 import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
 import {
   collection,
@@ -228,6 +228,10 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const saved = localStorage.getItem('iqraplus_city');
     return CITIES.find((c) => c.name === saved) ?? CITIES[0];
   });
+  const cityRef = useRef<CityPreset>(city);
+  useEffect(() => {
+    cityRef.current = city;
+  }, [city]);
   const [prayerSchedule, setPrayerSchedule] = useState<PrayerSchedule | null>(null);
 
   const [authReady, setAuthReady] = useState(false);
@@ -328,16 +332,34 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     };
   }, [city]);
 
-  // Startup Firestore connection check & Auth listener
+  // Startup Firestore connection check (runs once on boot)
   useEffect(() => {
     testFirestoreConnection();
+  }, []);
+
+  // Auth listener & profile initialization (runs once on mount — no city re-subscribe)
+  useEffect(() => {
+    let active = true;
     const unsub = onAuthStateChanged(auth, async (u) => {
-      setUser(u);
-      setAuthReady(true);
-      if (u && u.emailVerified) {
+      if (!active) return;
+      if (!u) {
+        setUser(null);
+        setAuthReady(true);
+        return;
+      }
+
+      try {
+        // Ensure a fresh ID token is attached before Firestore listeners/writes fire
+        await u.getIdToken();
+      } catch {
+        // Proceed gracefully if offline and using cached auth session
+      }
+
+      if (u.emailVerified) {
         try {
           const userRef = doc(db, 'users', u.uid);
           const snap = await getDoc(userRef);
+          const currentCity = cityRef.current;
           if (!snap.exists()) {
             await setDoc(userRef, {
               uid: u.uid,
@@ -347,22 +369,39 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
               streakDays: 1,
               hearts: 5,
               language: 'id',
-              city: city.name,
-              cityLat: city.lat,
-              cityLng: city.lng,
+              city: currentCity.name,
+              cityLat: currentCity.lat,
+              cityLng: currentCity.lng,
               lastReadSurah: 1,
               lastReadAyah: 1,
               createdAt: serverTimestamp(),
               updatedAt: serverTimestamp(),
             });
+          } else {
+            const existing = snap.data();
+            // Migrate any legacy 'ms' language value so future profile updates satisfy rules
+            if (existing.language !== 'id' && existing.language !== 'en' && existing.language !== 'ar') {
+              await updateDoc(userRef, {
+                language: 'id',
+                updatedAt: serverTimestamp(),
+              });
+            }
           }
         } catch (err) {
           console.warn('Inisialisasi profil Firestore tertunda:', err);
         }
       }
+
+      if (active) {
+        setUser(u);
+        setAuthReady(true);
+      }
     });
-    return unsub;
-  }, [city.lat, city.lng, city.name]);
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, []);
 
   // Real-time Firestore listeners (strictly gated on authReady && uid)
   const uid = user?.uid;
@@ -613,10 +652,27 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
   const signInWithGoogle = async () => {
     try {
-      await signInWithPopup(auth, googleProvider);
-      showToast('Berhasil masuk. Data disinkronkan ke Firestore.');
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Gagal masuk dengan Google.';
+      const cred = await signInWithPopup(auth, googleProvider);
+      if (!cred.user.emailVerified) {
+        showToast('Akun masuk, namun email belum terverifikasi untuk sinkronisasi cloud.');
+      } else {
+        showToast('Berhasil masuk. Data disinkronkan ke Firestore.');
+      }
+    } catch (err: unknown) {
+      const code = (err as { code?: string })?.code ?? '';
+      let msg = err instanceof Error ? err.message : 'Gagal masuk dengan Google.';
+      if (code === 'auth/permission-denied-on-the-service') {
+        msg = 'Layanan Identity Toolkit API ditolak (403) pada proyek Firebase. Aktifkan Identity Toolkit API & izinkan API key di Google Cloud Console.';
+      } else if (code === 'auth/unauthorized-domain') {
+        msg = 'Domain ini belum diizinkan di Firebase Authentication → Authorized domains.';
+      } else if (code === 'auth/popup-blocked') {
+        msg = 'Popup login diblokir browser. Izinkan popup untuk situs ini lalu coba lagi.';
+      } else if (code === 'auth/popup-closed-by-user') {
+        msg = 'Login dibatalkan.';
+      } else if (code === 'auth/operation-not-allowed') {
+        msg = 'Metode login Google belum diaktifkan di Firebase Console.';
+      }
+      console.error('Google Sign-In Error:', code, err);
       showToast(msg);
     }
   };
@@ -679,14 +735,18 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   };
 
   const addXp = async (amount: number) => {
-    const nextXp = xp + amount;
+    const nextXp = Math.min(10000000, Math.max(0, Math.round(xp + amount)));
     setXp(nextXp);
     if (user?.emailVerified) {
       try {
         await updateDoc(doc(db, 'users', user.uid), { xp: nextXp, updatedAt: serverTimestamp() });
         await syncLeaderboard(nextXp);
       } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `users/${user.uid}`);
+        try {
+          handleFirestoreError(err, OperationType.UPDATE, `users/${user.uid}`);
+        } catch {
+          showToast('Sinkronisasi XP tertunda (izin Firestore perlu diperiksa).');
+        }
       }
     }
   };
