@@ -29,9 +29,18 @@ export interface UIStrings {
     tafhim: string;
     tadabbur: string;
     ustadz: string;
+    kelas: string;
     ibadah: string;
     settings: string;
   };
+  roleLabels: {
+    institusi: string;
+    guru: string;
+    santri: string;
+    orangtua: string;
+  };
+  switchRoleLabel: string;
+  kelasNavLabel: string;
   pillars: {
     talim: { title: string; sub: string };
     tadarus: { title: string; sub: string };
@@ -148,9 +157,18 @@ export const STRINGS: Record<AppLanguage, UIStrings> = {
       tafhim: 'Tafhim · Mushaf 30 Juz',
       tadabbur: 'Tadabbur · Jurnal Ayat',
       ustadz: 'AI Ustadz · Forum Tanya Jawab',
+      kelas: 'Kelas & Multi-Tenant',
       ibadah: 'Sarana Ibadah',
       settings: 'Pengaturan',
     },
+    roleLabels: {
+      institusi: 'Institusi',
+      guru: 'Guru / Ustadz',
+      santri: 'Santri',
+      orangtua: 'Orang Tua',
+    },
+    switchRoleLabel: 'Ganti Mode Akun',
+    kelasNavLabel: 'Kelas & Lembaga',
     pillars: {
       talim: { title: "Ta'lim", sub: 'Belajar Baca' },
       tadarus: { title: 'Tadarus', sub: 'AI Tahsin' },
@@ -275,9 +293,18 @@ export const STRINGS: Record<AppLanguage, UIStrings> = {
       tafhim: 'Tafhim · 30 Juz Mushaf',
       tadabbur: 'Tadabbur · Verse Journal',
       ustadz: 'AI Ustadz · Islamic Q&A Forum',
+      kelas: 'Classes & Institution',
       ibadah: 'Daily Worship',
       settings: 'Settings',
     },
+    roleLabels: {
+      institusi: 'Institution',
+      guru: 'Teacher / Ustadz',
+      santri: 'Student',
+      orangtua: 'Parent',
+    },
+    switchRoleLabel: 'Switch Account Role',
+    kelasNavLabel: 'Classes & Org',
     pillars: {
       talim: { title: "Ta'lim", sub: 'Learn to Read' },
       tadarus: { title: 'Tadarus', sub: 'AI Tahsin' },
@@ -402,9 +429,18 @@ export const STRINGS: Record<AppLanguage, UIStrings> = {
       tafhim: 'التفهيم · المصحف والتفسير',
       tadabbur: 'التدبر · يوميات الآيات',
       ustadz: 'أستاذ الذكاء · منتدى الأسئلة الإسلامية',
+      kelas: 'الفصول والمؤسسات',
       ibadah: 'العبادات اليومية',
       settings: 'الإعدادات',
     },
+    roleLabels: {
+      institusi: 'مؤسسة',
+      guru: 'معلم / أستاذ',
+      santri: 'طالب',
+      orangtua: 'ولي أمر',
+    },
+    switchRoleLabel: 'تبديل نوع الحساب',
+    kelasNavLabel: 'الفصول والمؤسسة',
     pillars: {
       talim: { title: 'التعليم', sub: 'تعلّم القراءة' },
       tadarus: { title: 'التدارس', sub: 'تحسين ذكي' },

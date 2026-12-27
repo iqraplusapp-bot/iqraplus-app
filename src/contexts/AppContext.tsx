@@ -12,6 +12,7 @@ import {
   deleteDoc,
   orderBy,
   getDoc,
+  getDocs,
   where,
 } from 'firebase/firestore';
 import {
@@ -33,8 +34,45 @@ export type AppView =
   | 'tafhim'
   | 'tadabbur'
   | 'ustadz'
+  | 'kelas'
   | 'ibadah'
   | 'settings';
+
+export type AccountRole = 'institusi' | 'guru' | 'santri' | 'orangtua';
+
+export interface OrganizationItem {
+  orgId: string;
+  ownerId: string;
+  name: string;
+  type: 'pesantren' | 'madrasah' | 'sekolah' | 'komunitas';
+  city?: string;
+}
+
+export interface ClassroomItem {
+  classId: string;
+  teacherId: string;
+  teacherName: string;
+  orgId?: string;
+  name: string;
+  description?: string;
+  targetJilid: number;
+  inviteToken: string;
+  status: 'active' | 'archived';
+}
+
+export interface ClassMemberItem {
+  memberId: string;
+  classId: string;
+  className: string;
+  inviteToken: string;
+  teacherId: string;
+  userId: string;
+  displayName: string;
+  memberRole: 'santri' | 'orangtua';
+  currentJilid: number;
+  xp: number;
+  streakDays: number;
+}
 
 export type IbadahTool =
   | 'jadwal'
@@ -182,6 +220,19 @@ interface AppContextValue {
   saveTasbihLog: (phrase: string, count: number, target: number) => Promise<void>;
   saveQuizScore: (narratorFilter: string, score: number, totalQuestions: number) => Promise<void>;
   leaderboard: LeaderboardRow[];
+  activeRole: AccountRole;
+  setActiveRole: (role: AccountRole) => void;
+  placementLevel: number | null;
+  applyPlacementLevel: (level: number) => Promise<void>;
+  organizations: OrganizationItem[];
+  createOrganization: (name: string, type: OrganizationItem['type'], cityName?: string) => Promise<void>;
+  myClasses: ClassroomItem[];
+  joinedClasses: ClassMemberItem[];
+  teacherClassMembers: ClassMemberItem[];
+  createClassroom: (name: string, targetJilid: number, description?: string, orgId?: string) => Promise<ClassroomItem>;
+  regenerateClassToken: (classId: string) => Promise<void>;
+  joinClassByToken: (token: string, role: 'santri' | 'orangtua') => Promise<{ ok: boolean; message: string }>;
+  removeClassMember: (memberId: string) => Promise<void>;
   toast: string | null;
   showToast: (msg: string) => void;
 }
@@ -271,8 +322,60 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     () => (localCache.umrohChecked as string[]) ?? []
   );
   const [leaderboard, setLeaderboard] = useState<LeaderboardRow[]>([]);
+  const [activeRole, setActiveRoleState] = useState<AccountRole>(() => {
+    const saved = localStorage.getItem('iqraplus_role_v1');
+    return saved === 'institusi' || saved === 'guru' || saved === 'orangtua' ? saved : 'santri';
+  });
+  const [placementLevel, setPlacementLevelState] = useState<number | null>(() => {
+    const saved = localStorage.getItem('iqraplus_placement_level_v1');
+    const num = saved ? Number(saved) : NaN;
+    return Number.isInteger(num) && num >= 1 && num <= 6 ? num : null;
+  });
+  const [organizations, setOrganizations] = useState<OrganizationItem[]>(() => {
+    try {
+      const raw = localStorage.getItem('iqraplus_orgs_v1');
+      return raw ? JSON.parse(raw) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [myClasses, setMyClasses] = useState<ClassroomItem[]>(() => {
+    try {
+      const raw = localStorage.getItem('iqraplus_my_classes_v1');
+      return raw ? JSON.parse(raw) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [joinedClasses, setJoinedClasses] = useState<ClassMemberItem[]>(() => {
+    try {
+      const raw = localStorage.getItem('iqraplus_joined_classes_v1');
+      return raw ? JSON.parse(raw) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [teacherClassMembers, setTeacherClassMembers] = useState<ClassMemberItem[]>(() => {
+    try {
+      const raw = localStorage.getItem('iqraplus_teacher_members_v1');
+      return raw ? JSON.parse(raw) : [];
+    } catch {
+      return [];
+    }
+  });
   const [bestQuizScore, setBestQuizScore] = useState<number>(() => Number(localCache.bestQuizScore ?? 0));
   const [toast, setToast] = useState<string | null>(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('iqraplus_orgs_v1', JSON.stringify(organizations));
+      localStorage.setItem('iqraplus_my_classes_v1', JSON.stringify(myClasses));
+      localStorage.setItem('iqraplus_joined_classes_v1', JSON.stringify(joinedClasses));
+      localStorage.setItem('iqraplus_teacher_members_v1', JSON.stringify(teacherClassMembers));
+    } catch {
+      // ignore storage errors
+    }
+  }, [organizations, myClasses, joinedClasses, teacherClassMembers]);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -642,6 +745,106 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         () => {
           // Graceful ignore if leaderboard index isn't ready yet
         }
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'organizations'), where('ownerId', '==', uid), limit(20)),
+        (snap) => {
+          const list: OrganizationItem[] = [];
+          snap.forEach((ds) => {
+            const d = ds.data();
+            list.push({
+              orgId: d.orgId || ds.id,
+              ownerId: d.ownerId,
+              name: d.name,
+              type: d.type,
+              city: d.city,
+            });
+          });
+          setOrganizations(list);
+        },
+        () => {}
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'classes'), where('teacherId', '==', uid), limit(40)),
+        (snap) => {
+          const list: ClassroomItem[] = [];
+          snap.forEach((ds) => {
+            const d = ds.data();
+            list.push({
+              classId: d.classId || ds.id,
+              teacherId: d.teacherId,
+              teacherName: d.teacherName,
+              orgId: d.orgId,
+              name: d.name,
+              description: d.description,
+              targetJilid: d.targetJilid,
+              inviteToken: d.inviteToken,
+              status: d.status,
+            });
+          });
+          setMyClasses(list);
+        },
+        () => {}
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'classMembers'), where('userId', '==', uid), limit(40)),
+        (snap) => {
+          const list: ClassMemberItem[] = [];
+          snap.forEach((ds) => {
+            const d = ds.data();
+            list.push({
+              memberId: d.memberId || ds.id,
+              classId: d.classId,
+              className: d.className,
+              inviteToken: d.inviteToken,
+              teacherId: d.teacherId,
+              userId: d.userId,
+              displayName: d.displayName,
+              memberRole: d.memberRole,
+              currentJilid: d.currentJilid,
+              xp: d.xp,
+              streakDays: d.streakDays,
+            });
+          });
+          setJoinedClasses(list);
+        },
+        () => {}
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'classMembers'), where('teacherId', '==', uid), limit(100)),
+        (snap) => {
+          const list: ClassMemberItem[] = [];
+          snap.forEach((ds) => {
+            const d = ds.data();
+            list.push({
+              memberId: d.memberId || ds.id,
+              classId: d.classId,
+              className: d.className,
+              inviteToken: d.inviteToken,
+              teacherId: d.teacherId,
+              userId: d.userId,
+              displayName: d.displayName,
+              memberRole: d.memberRole,
+              currentJilid: d.currentJilid,
+              xp: d.xp,
+              streakDays: d.streakDays,
+            });
+          });
+          setTeacherClassMembers(list);
+        },
+        () => {}
       )
     );
 
@@ -1208,6 +1411,222 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
   };
 
+  const setActiveRole = (role: AccountRole) => {
+    setActiveRoleState(role);
+    localStorage.setItem('iqraplus_role_v1', role);
+  };
+
+  const applyPlacementLevel = async (level: number) => {
+    const safeLevel = Math.min(6, Math.max(1, Math.round(level)));
+    setPlacementLevelState(safeLevel);
+    localStorage.setItem('iqraplus_placement_level_v1', String(safeLevel));
+    // Mark prior Jilid lessons as passed so learner starts at their placed level
+    const priorLessons: { id: string; volume: number }[] = [
+      { id: 'j1-l1', volume: 1 },
+      { id: 'j1-l2', volume: 1 },
+      { id: 'j2-l1', volume: 2 },
+      { id: 'j3-l1', volume: 3 },
+      { id: 'j4-l1', volume: 4 },
+      { id: 'j5-l1', volume: 5 },
+      { id: 'j6-l1', volume: 6 },
+    ].filter((l) => l.volume < safeLevel);
+
+    for (const pl of priorLessons) {
+      if (!talimProgress[pl.id]?.completed) {
+        await saveTalimProgress({
+          lessonId: pl.id,
+          volume: pl.volume,
+          score: 100,
+          completed: true,
+          attempts: 1,
+        });
+      }
+    }
+    showToast(`Penempatan selesai! Anda langsung dimulai di Jilid ${safeLevel}.`);
+  };
+
+  const generateToken = () => {
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    let out = '';
+    for (let i = 0; i < 6; i++) {
+      out += chars[Math.floor(Math.random() * chars.length)];
+    }
+    return out;
+  };
+
+  const createOrganization = async (name: string, type: OrganizationItem['type'], cityName?: string) => {
+    const orgId = `org_${Date.now()}`;
+    const ownerId = user?.uid || 'local_owner';
+    const item: OrganizationItem = {
+      orgId,
+      ownerId,
+      name: name.trim().slice(0, 100),
+      type,
+      ...(cityName?.trim() ? { city: cityName.trim().slice(0, 80) } : {}),
+    };
+    setOrganizations((prev) => [item, ...prev]);
+    if (user?.emailVerified) {
+      try {
+        await setDoc(doc(db, 'organizations', orgId), {
+          ...item,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        console.warn('Org sync pending:', err);
+      }
+    }
+    showToast(`Institusi "${item.name}" berhasil dibuat.`);
+  };
+
+  const createClassroom = async (
+    name: string,
+    targetJilid: number,
+    description?: string,
+    orgId?: string
+  ): Promise<ClassroomItem> => {
+    const classId = `cls_${Date.now()}`;
+    const teacherId = user?.uid || 'local_teacher';
+    const teacherName = (user?.displayName || 'Ustadz / Guru iqra+').slice(0, 100);
+    const inviteToken = generateToken();
+    const item: ClassroomItem = {
+      classId,
+      teacherId,
+      teacherName,
+      ...(orgId ? { orgId: orgId.slice(0, 64) } : {}),
+      name: name.trim().slice(0, 100),
+      ...(description?.trim() ? { description: description.trim().slice(0, 240) } : {}),
+      targetJilid: Math.min(6, Math.max(1, Math.round(targetJilid))),
+      inviteToken,
+      status: 'active',
+    };
+    setMyClasses((prev) => [item, ...prev]);
+    if (user?.emailVerified) {
+      try {
+        await setDoc(doc(db, 'classes', classId), {
+          ...item,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        console.warn('Class sync pending:', err);
+      }
+    }
+    showToast(`Kelas "${item.name}" dibuka · Token: ${inviteToken}`);
+    return item;
+  };
+
+  const regenerateClassToken = async (classId: string) => {
+    const nextToken = generateToken();
+    setMyClasses((prev) =>
+      prev.map((c) => (c.classId === classId ? { ...c, inviteToken: nextToken } : c))
+    );
+    if (user?.emailVerified) {
+      try {
+        await updateDoc(doc(db, 'classes', classId), {
+          inviteToken: nextToken,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        console.warn('Token update pending:', err);
+      }
+    }
+    showToast(`Token baru: ${nextToken}`);
+  };
+
+  const joinClassByToken = async (
+    rawToken: string,
+    role: 'santri' | 'orangtua'
+  ): Promise<{ ok: boolean; message: string }> => {
+    const token = rawToken.trim().toUpperCase();
+    if (!/^[A-Z0-9]{6}$/.test(token)) {
+      return { ok: false, message: 'Token harus terdiri dari 6 huruf/angka.' };
+    }
+
+    let targetClass: ClassroomItem | null =
+      myClasses.find((c) => c.inviteToken === token && c.status === 'active') ?? null;
+
+    if (!targetClass && user?.emailVerified) {
+      try {
+        const snap = await getDocs(
+          query(collection(db, 'classes'), where('inviteToken', '==', token), limit(1))
+        );
+        const found = snap.docs[0];
+        if (found) {
+          const d = found.data();
+          targetClass = {
+            classId: d.classId || found.id,
+            teacherId: d.teacherId,
+            teacherName: d.teacherName,
+            orgId: d.orgId,
+            name: d.name,
+            description: d.description,
+            targetJilid: d.targetJilid,
+            inviteToken: d.inviteToken,
+            status: d.status,
+          };
+        }
+      } catch (err) {
+        console.warn('Token lookup error:', err);
+      }
+    }
+
+    if (!targetClass) {
+      return {
+        ok: false,
+        message: 'Kelas dengan token tersebut tidak ditemukan. Periksa kembali token dari guru/ustadz.',
+      };
+    }
+
+    const memberUserId = user?.uid || 'local_learner';
+    const memberId = sanitizeId(`${targetClass.classId}_${memberUserId}`);
+    const member: ClassMemberItem = {
+      memberId,
+      classId: targetClass.classId,
+      className: targetClass.name,
+      inviteToken: targetClass.inviteToken,
+      teacherId: targetClass.teacherId,
+      userId: memberUserId,
+      displayName: (user?.displayName || (role === 'orangtua' ? 'Wali Santri' : 'Santri iqra+')).slice(0, 100),
+      memberRole: role,
+      currentJilid: placementLevel ?? 1,
+      xp: Math.round(xp),
+      streakDays: Math.round(streakDays),
+    };
+
+    setJoinedClasses((prev) => [member, ...prev.filter((m) => m.memberId !== memberId)]);
+    if (targetClass.teacherId === memberUserId) {
+      setTeacherClassMembers((prev) => [member, ...prev.filter((m) => m.memberId !== memberId)]);
+    }
+
+    if (user?.emailVerified) {
+      try {
+        await setDoc(doc(db, 'classMembers', memberId), {
+          ...member,
+          joinedAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        console.warn('Join class sync pending:', err);
+      }
+    }
+    showToast(`Berhasil bergabung ke kelas "${targetClass.name}".`);
+    return { ok: true, message: `Berhasil bergabung ke kelas "${targetClass.name}".` };
+  };
+
+  const removeClassMember = async (memberId: string) => {
+    setJoinedClasses((prev) => prev.filter((m) => m.memberId !== memberId));
+    setTeacherClassMembers((prev) => prev.filter((m) => m.memberId !== memberId));
+    if (user?.emailVerified) {
+      try {
+        await deleteDoc(doc(db, 'classMembers', memberId));
+      } catch (err) {
+        console.warn('Remove member pending:', err);
+      }
+    }
+    showToast('Anggota kelas dihapus.');
+  };
+
   return (
     <AppContext.Provider
       value={{
@@ -1261,6 +1680,19 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         saveTasbihLog,
         saveQuizScore,
         leaderboard,
+        activeRole,
+        setActiveRole,
+        placementLevel,
+        applyPlacementLevel,
+        organizations,
+        createOrganization,
+        myClasses,
+        joinedClasses,
+        teacherClassMembers,
+        createClassroom,
+        regenerateClassToken,
+        joinClassByToken,
+        removeClassMember,
         toast,
         showToast,
       }}

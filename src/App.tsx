@@ -3,10 +3,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   BookOpen,
+  Building2,
   Calendar,
+  ChevronDown,
   Compass,
   Feather,
   GraduationCap,
@@ -24,11 +26,13 @@ import {
   Sun,
   Trophy,
   User,
+  UserCheck,
+  Users,
   X,
   Clock,
   Fingerprint,
 } from 'lucide-react';
-import { AppProvider, useApp, type AppView, type IbadahTool } from './contexts/AppContext';
+import { AppProvider, useApp, type AccountRole, type AppView, type IbadahTool } from './contexts/AppContext';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { PWAInstallButton } from './components/PWAInstallButton';
@@ -39,6 +43,7 @@ import { TahfidzView } from './components/TahfidzView';
 import { TafhimView } from './components/TafhimView';
 import { TadabburView } from './components/TadabburView';
 import { UstadzView } from './components/UstadzView';
+import { KelasView } from './components/KelasView';
 import { FloatingUstadzChat } from './components/FloatingUstadzChat';
 import { IbadahView } from './components/IbadahView';
 import { SettingsView } from './components/SettingsView';
@@ -69,10 +74,45 @@ const AppShell: React.FC = () => {
     toast,
     city,
     xp,
+    activeRole,
+    setActiveRole,
   } = useApp();
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [roleMenuOpen, setRoleMenuOpen] = useState(false);
+  const roleMenuRef = useRef<HTMLDivElement | null>(null);
 
   const t = STRINGS[language];
+
+  useEffect(() => {
+    const onDocClick = (e: MouseEvent) => {
+      if (roleMenuRef.current && !roleMenuRef.current.contains(e.target as Node)) {
+        setRoleMenuOpen(false);
+      }
+    };
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setRoleMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onDocClick);
+    document.addEventListener('keydown', onEsc);
+    return () => {
+      document.removeEventListener('mousedown', onDocClick);
+      document.removeEventListener('keydown', onEsc);
+    };
+  }, []);
+
+  const roleOptions: {
+    id: AccountRole;
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+    tint: string;
+  }[] = [
+    { id: 'santri', label: t.roleLabels.santri, icon: GraduationCap, tint: 'bg-teal-50 text-teal-700 dark:bg-teal-950/70 dark:text-teal-300' },
+    { id: 'guru', label: t.roleLabels.guru, icon: Users, tint: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/70 dark:text-emerald-300' },
+    { id: 'institusi', label: t.roleLabels.institusi, icon: Building2, tint: 'bg-indigo-50 text-indigo-700 dark:bg-indigo-950/70 dark:text-indigo-300' },
+    { id: 'orangtua', label: t.roleLabels.orangtua, icon: UserCheck, tint: 'bg-amber-50 text-amber-700 dark:bg-amber-950/70 dark:text-amber-300' },
+  ];
+  const currentRoleMeta = roleOptions.find((r) => r.id === activeRole) ?? roleOptions[0];
+  const CurrentRoleIcon = currentRoleMeta.icon;
 
   const coreLinks: NavEntry[] = [
     { key: 'talim', label: t.pillars.talim.title, view: 'talim', icon: GraduationCap, tint: 'bg-teal-50 text-teal-700 dark:bg-teal-950/60 dark:text-teal-300' },
@@ -138,7 +178,7 @@ const AppShell: React.FC = () => {
 
       {/* Scrollable Navigation Sections */}
       <div className="flex-1 overflow-y-auto px-3 py-4 space-y-5">
-        <div>
+        <div className="space-y-0.5">
           <button
             onClick={() => {
               setView('home');
@@ -154,6 +194,28 @@ const AppShell: React.FC = () => {
               <Home className="w-4 h-4" />
             </span>
             <span className="truncate">{t.home}</span>
+          </button>
+
+          <button
+            onClick={() => {
+              setView('kelas');
+              setDrawerOpen(false);
+            }}
+            className={`w-full flex items-center gap-3 px-2.5 py-2 rounded-xl text-sm font-medium transition-colors ${
+              view === 'kelas'
+                ? 'bg-[#E8F1EC] dark:bg-[#173024] text-[#0F5132] dark:text-[#8AD1A8]'
+                : 'text-[#314038] dark:text-[#C4D3CB] hover:bg-black/[0.04] dark:hover:bg-white/[0.04]'
+            }`}
+          >
+            <span className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${currentRoleMeta.tint}`}>
+              <CurrentRoleIcon className="w-4 h-4" />
+            </span>
+            <span className="min-w-0 flex-1 text-start">
+              <span className="block truncate">{t.kelasNavLabel}</span>
+              <span className="block text-[10px] font-normal text-[#5E6E66] dark:text-[#8FA097] truncate">
+                {currentRoleMeta.label}
+              </span>
+            </span>
           </button>
         </div>
 
@@ -357,9 +419,78 @@ const AppShell: React.FC = () => {
                 {darkMode ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4" />}
               </button>
 
-              <span className="hidden md:inline text-xs font-mono tabular-nums text-[#4F5E56] dark:text-[#9FB0A7] px-1">
+              <span className="hidden xl:inline text-xs font-mono tabular-nums text-[#4F5E56] dark:text-[#9FB0A7] px-1">
                 {xp} XP
               </span>
+
+              {/* Switchable Role Account Dropdown (ala Quizizz / Wayground) */}
+              <div ref={roleMenuRef} className="relative">
+                <button
+                  onClick={() => setRoleMenuOpen((o) => !o)}
+                  aria-expanded={roleMenuOpen}
+                  aria-haspopup="menu"
+                  title={t.switchRoleLabel}
+                  className="inline-flex items-center gap-1.5 h-8 px-2 sm:px-2.5 rounded-lg border border-[#DCE3DD] dark:border-[#24302A] bg-white/90 dark:bg-[#131A17] text-xs font-semibold text-[#17211C] dark:text-[#EEF2EE] hover:bg-black/[0.04] dark:hover:bg-white/[0.06] transition-colors whitespace-nowrap shrink-0"
+                >
+                  <CurrentRoleIcon className="w-3.5 h-3.5 text-[#0F5132] dark:text-[#7BC49A] shrink-0" />
+                  <span className="hidden md:inline max-w-[96px] truncate">{currentRoleMeta.label}</span>
+                  <ChevronDown className={`w-3.5 h-3.5 text-[#5E6E66] transition-transform ${roleMenuOpen ? 'rotate-180' : ''}`} />
+                </button>
+
+                {roleMenuOpen && (
+                  <div
+                    role="menu"
+                    className="absolute end-0 mt-2 w-60 rounded-2xl border border-[#DCE3DD] dark:border-[#24302A] bg-white dark:bg-[#131A17] shadow-xl p-1.5 z-50"
+                  >
+                    <p className="px-2.5 pt-1.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[#6A7A72] dark:text-[#8FA097]">
+                      {t.switchRoleLabel}
+                    </p>
+                    <div className="space-y-0.5">
+                      {roleOptions.map((opt) => {
+                        const Icon = opt.icon;
+                        const active = activeRole === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            role="menuitemradio"
+                            aria-checked={active}
+                            onClick={() => {
+                              setActiveRole(opt.id);
+                              setRoleMenuOpen(false);
+                            }}
+                            className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-xs font-medium transition-colors ${
+                              active
+                                ? 'bg-[#E8F1EC] dark:bg-[#173024] text-[#0F5132] dark:text-[#8AD1A8]'
+                                : 'text-[#314038] dark:text-[#C4D3CB] hover:bg-black/[0.04] dark:hover:bg-white/[0.04]'
+                            }`}
+                          >
+                            <span className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${opt.tint}`}>
+                              <Icon className="w-3.5 h-3.5" />
+                            </span>
+                            <span className="flex-1 text-start truncate">{opt.label}</span>
+                            {active && (
+                              <span className="w-1.5 h-1.5 rounded-full bg-[#0F5132] dark:bg-[#7BC49A] shrink-0" />
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <div className="mt-1.5 pt-1.5 border-t border-[#E3E9E4] dark:border-[#212C27]">
+                      <button
+                        role="menuitem"
+                        onClick={() => {
+                          setView('kelas');
+                          setRoleMenuOpen(false);
+                        }}
+                        className="w-full flex items-center justify-between px-2.5 py-2 rounded-xl text-xs font-semibold text-[#0F5132] dark:text-[#7BC49A] hover:bg-[#E8F1EC]/70 dark:hover:bg-[#173024]/70 transition-colors"
+                      >
+                        <span>{t.kelasNavLabel}</span>
+                        <span>{language === 'ar' ? '←' : '→'}</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
 
               <button
                 onClick={() => (user ? setView('settings') : signInWithGoogle())}
@@ -381,6 +512,7 @@ const AppShell: React.FC = () => {
           {view === 'tafhim' && <TafhimView />}
           {view === 'tadabbur' && <TadabburView />}
           {view === 'ustadz' && <UstadzView />}
+          {view === 'kelas' && <KelasView />}
           {view === 'ibadah' && <IbadahView />}
           {view === 'settings' && <SettingsView />}
         </main>

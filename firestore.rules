@@ -199,6 +199,52 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidOrganization(data, orgId) {
+      return data.keys().hasAll(['orgId', 'ownerId', 'name', 'type', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['orgId', 'ownerId', 'name', 'type', 'city', 'createdAt', 'updatedAt'])
+        && data.orgId is string && data.orgId == orgId && isValidId(data.orgId) && data.orgId.size() <= 64
+        && data.ownerId is string && isValidId(data.ownerId)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && data.type is string && data.type in ['pesantren', 'madrasah', 'sekolah', 'komunitas']
+        && (!('city' in data) || (data.city is string && data.city.size() <= 80))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidClassroom(data, classId) {
+      return data.keys().hasAll(['classId', 'teacherId', 'teacherName', 'name', 'targetJilid', 'inviteToken', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['classId', 'teacherId', 'teacherName', 'orgId', 'name', 'description', 'targetJilid', 'inviteToken', 'status', 'createdAt', 'updatedAt'])
+        && data.classId is string && data.classId == classId && isValidId(data.classId) && data.classId.size() <= 64
+        && data.teacherId is string && isValidId(data.teacherId)
+        && data.teacherName is string && data.teacherName.size() >= 1 && data.teacherName.size() <= 100
+        && (!('orgId' in data) || (data.orgId is string && data.orgId.size() <= 64))
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && (!('description' in data) || (data.description is string && data.description.size() <= 240))
+        && data.targetJilid is int && data.targetJilid >= 1 && data.targetJilid <= 6
+        && data.inviteToken is string && data.inviteToken.size() == 6 && data.inviteToken.matches('^[A-Z0-9]{6}$')
+        && data.status is string && data.status in ['active', 'archived']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidClassMember(data, memberId) {
+      return data.keys().hasAll(['memberId', 'classId', 'className', 'inviteToken', 'teacherId', 'userId', 'displayName', 'memberRole', 'currentJilid', 'xp', 'streakDays', 'joinedAt', 'updatedAt'])
+        && data.keys().hasOnly(['memberId', 'classId', 'className', 'inviteToken', 'teacherId', 'userId', 'displayName', 'memberRole', 'currentJilid', 'xp', 'streakDays', 'joinedAt', 'updatedAt'])
+        && data.memberId is string && data.memberId == memberId && isValidId(data.memberId)
+        && data.classId is string && isValidId(data.classId) && data.classId.size() <= 64
+        && data.className is string && data.className.size() >= 1 && data.className.size() <= 100
+        && data.inviteToken is string && data.inviteToken.size() == 6 && data.inviteToken.matches('^[A-Z0-9]{6}$')
+        && data.teacherId is string && isValidId(data.teacherId)
+        && data.userId is string && isValidId(data.userId)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && data.memberRole is string && data.memberRole in ['santri', 'orangtua']
+        && data.currentJilid is int && data.currentJilid >= 1 && data.currentJilid <= 6
+        && data.xp is int && data.xp >= 0 && data.xp <= 10000000
+        && data.streakDays is int && data.streakDays >= 0 && data.streakDays <= 10000
+        && data.joinedAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // Public non-PII Leaderboard
     match /leaderboard/{userId} {
       allow get: if isSignedIn() && isValidId(userId);
@@ -212,6 +258,71 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'xp', 'streakDays', 'bestQuizScore', 'updatedAt']);
       allow delete: if isOwner(userId) && isValidId(userId);
+    }
+
+    // Multi-Tenant Organizations (owner-managed institutions)
+    match /organizations/{orgId} {
+      allow get: if isSignedIn() && isValidId(orgId) && resource.data.ownerId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerified() && isValidId(orgId)
+        && isValidOrganization(incoming(), orgId)
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(orgId)
+        && existing().ownerId == request.auth.uid
+        && isValidOrganization(incoming(), orgId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().orgId == existing().orgId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'type', 'city', 'updatedAt']);
+      allow delete: if isVerified() && isValidId(orgId) && existing().ownerId == request.auth.uid;
+    }
+
+    // Multi-Tenant Classrooms (no PII; lookup by exact invite token allowed for signed-in users)
+    match /classes/{classId} {
+      allow get: if isSignedIn() && isValidId(classId);
+      allow list: if isSignedIn() && (resource.data.teacherId == request.auth.uid || resource.data.status == 'active');
+      allow create: if isVerified() && isValidId(classId)
+        && isValidClassroom(incoming(), classId)
+        && incoming().teacherId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(classId)
+        && existing().teacherId == request.auth.uid
+        && isValidClassroom(incoming(), classId)
+        && incoming().teacherId == existing().teacherId
+        && incoming().classId == existing().classId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'targetJilid', 'inviteToken', 'status', 'orgId', 'updatedAt']);
+      allow delete: if isVerified() && isValidId(classId) && existing().teacherId == request.auth.uid;
+    }
+
+    // Multi-Tenant Class Memberships (scoped to member user or class teacher)
+    match /classMembers/{memberId} {
+      allow get: if isSignedIn() && isValidId(memberId)
+        && (resource.data.userId == request.auth.uid || resource.data.teacherId == request.auth.uid);
+      allow list: if isSignedIn()
+        && (resource.data.userId == request.auth.uid || resource.data.teacherId == request.auth.uid);
+      allow create: if isVerified() && isValidId(memberId)
+        && isValidClassMember(incoming(), memberId)
+        && incoming().userId == request.auth.uid
+        && incoming().joinedAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(memberId)
+        && existing().userId == request.auth.uid
+        && isValidClassMember(incoming(), memberId)
+        && incoming().userId == existing().userId
+        && incoming().teacherId == existing().teacherId
+        && incoming().classId == existing().classId
+        && incoming().memberId == existing().memberId
+        && incoming().joinedAt == existing().joinedAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'currentJilid', 'xp', 'streakDays', 'updatedAt']);
+      allow delete: if isSignedIn() && isValidId(memberId)
+        && (existing().userId == request.auth.uid || existing().teacherId == request.auth.uid);
     }
 
     // Private User Root Profile (contains email PII -> owner-only)
