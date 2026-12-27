@@ -46,7 +46,7 @@ app.get('/api/health', (_req, res) => {
   res.json({ status: 'ok', service: 'iqra+' });
 });
 
-// 1. AI Tahsin Analyzer (ala Tilawa)
+// 1. AI Tahsin Analyzer (Realtime Recitation Feedback)
 app.post('/api/ai/tahsin', async (req, res) => {
   if (!ensureApiKey(res)) return;
 
