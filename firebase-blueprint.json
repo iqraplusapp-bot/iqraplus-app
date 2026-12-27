@@ -11,7 +11,7 @@
         "xp": { "type": "integer", "description": "Total XP earned" },
         "streakDays": { "type": "integer", "description": "Consecutive study days" },
         "hearts": { "type": "integer", "description": "Remaining Ta'lim hearts (0-5)" },
-        "language": { "type": "string", "enum": ["id", "ms"] },
+        "language": { "type": "string", "enum": ["id", "en", "ar"] },
         "city": { "type": "string", "maxLength": 80 },
         "cityLat": { "type": "number" },
         "cityLng": { "type": "number" },

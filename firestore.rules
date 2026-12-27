@@ -42,7 +42,7 @@ service cloud.firestore {
         && data.xp is int && data.xp >= 0 && data.xp <= 10000000
         && data.streakDays is int && data.streakDays >= 0 && data.streakDays <= 10000
         && data.hearts is int && data.hearts >= 0 && data.hearts <= 5
-        && data.language is string && data.language in ['id', 'ms']
+        && data.language is string && data.language in ['id', 'en', 'ar']
         && (!('city' in data) || (data.city is string && data.city.size() <= 80))
         && (!('cityLat' in data) || (data.cityLat is number && data.cityLat >= -90 && data.cityLat <= 90))
         && (!('cityLng' in data) || (data.cityLng is number && data.cityLng >= -180 && data.cityLng <= 180))

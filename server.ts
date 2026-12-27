@@ -100,7 +100,7 @@ app.post('/api/ai/tahsin', async (req, res) => {
       return;
     }
 
-    const langLabel = language === 'ms' ? 'Bahasa Melayu' : 'Bahasa Indonesia';
+    const langLabel = language === 'ar' ? 'Arabic (العربية)' : language === 'en' ? 'English' : 'Bahasa Indonesia';
 
     const prompt = [
       `Kamu adalah guru Tahsin Al-Qur'an yang teliti, ramah, dan objektif.`,
@@ -173,7 +173,7 @@ app.post('/api/ai/tafhim', async (req, res) => {
       return;
     }
 
-    const langLabel = language === 'ms' ? 'Bahasa Melayu' : 'Bahasa Indonesia';
+    const langLabel = language === 'ar' ? 'Arabic (العربية)' : language === 'en' ? 'English' : 'Bahasa Indonesia';
     const userQuestion = typeof question === 'string' && question.trim()
       ? question.trim().slice(0, 300)
       : 'Jelaskan kosakata kunci, hikmah utama, dan pengamalan praktis ayat ini.';
@@ -282,7 +282,7 @@ app.post('/api/ai/hadith-explain', async (req, res) => {
       return;
     }
 
-    const langLabel = language === 'ms' ? 'Bahasa Melayu' : 'Bahasa Indonesia';
+    const langLabel = language === 'ar' ? 'Arabic (العربية)' : language === 'en' ? 'English' : 'Bahasa Indonesia';
     const interaction = await ai.interactions.create({
       model: 'gemini-helium',
       input: `Jelaskan secara singkat (maksimal 3 kalimat) hikmah dan konteks pengamalan hadits riwayat ${narrator ?? ''} tentang ${topic ?? ''}: "${hadithText}"`,

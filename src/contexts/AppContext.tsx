@@ -23,6 +23,7 @@ import {
   testFirestoreConnection,
 } from '../lib/firebase';
 import { CITIES, fetchPrayerTimes, type CityPreset, type PrayerSchedule } from '../lib/prayerTimes';
+import type { AppLanguage } from '../lib/i18n';
 
 export type AppView =
   | 'home'
@@ -138,8 +139,8 @@ interface AppContextValue {
   setActiveSurah: (n: number) => void;
   darkMode: boolean;
   toggleDarkMode: () => void;
-  language: 'id' | 'ms';
-  setLanguage: (lang: 'id' | 'ms') => void;
+  language: AppLanguage;
+  setLanguage: (lang: AppLanguage) => void;
   city: CityPreset;
   setCity: (c: CityPreset) => void;
   prayerSchedule: PrayerSchedule | null;
@@ -218,7 +219,10 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const [ibadahTool, setIbadahTool] = useState<IbadahTool>('jadwal');
   const [activeSurah, setActiveSurah] = useState<number>(1);
   const [darkMode, setDarkMode] = useState<boolean>(() => localStorage.getItem('iqraplus_theme') === 'dark');
-  const [language, setLanguageState] = useState<'id' | 'ms'>(() => (localStorage.getItem('iqraplus_lang') === 'ms' ? 'ms' : 'id'));
+  const [language, setLanguageState] = useState<AppLanguage>(() => {
+    const saved = localStorage.getItem('iqraplus_lang');
+    return saved === 'en' || saved === 'ar' ? saved : 'id';
+  });
   const [city, setCityState] = useState<CityPreset>(() => {
     const saved = localStorage.getItem('iqraplus_city');
     return CITIES.find((c) => c.name === saved) ?? CITIES[0];
@@ -306,6 +310,12 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     localStorage.setItem('iqraplus_theme', darkMode ? 'dark' : 'light');
   }, [darkMode]);
 
+  // Sync language & RTL direction on <html>
+  useEffect(() => {
+    document.documentElement.lang = language;
+    document.documentElement.dir = language === 'ar' ? 'rtl' : 'ltr';
+  }, [language]);
+
   // Fetch prayer times when city changes
   useEffect(() => {
     let active = true;
@@ -371,7 +381,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           if (typeof d.hearts === 'number') setHearts(d.hearts);
           if (typeof d.lastReadSurah === 'number') setLastReadSurah(d.lastReadSurah);
           if (typeof d.lastReadAyah === 'number') setLastReadAyah(d.lastReadAyah);
-          if (d.language === 'id' || d.language === 'ms') setLanguageState(d.language);
+          if (d.language === 'id' || d.language === 'en' || d.language === 'ar') setLanguageState(d.language);
         },
         (err) => handleFirestoreError(err, OperationType.GET, `users/${uid}`)
       )
@@ -617,7 +627,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
   const toggleDarkMode = () => setDarkMode((prev) => !prev);
 
-  const setLanguage = (lang: 'id' | 'ms') => {
+  const setLanguage = (lang: AppLanguage) => {
     setLanguageState(lang);
     localStorage.setItem('iqraplus_lang', lang);
     if (user?.emailVerified) {
