@@ -103,7 +103,7 @@ export const KelasView: React.FC = () => {
 
   return (
     <div className="space-y-6 pb-10">
-      {/* Header + Switchable Multi-Tenant Role Cards (ala Quizizz / Wayground) */}
+      {/* Header + Switchable Multi-Tenant Role Cards */}
       <div className="space-y-4">
         <div>
           <p className="text-xs font-semibold text-[#0F5132] dark:text-[#7BC49A]">

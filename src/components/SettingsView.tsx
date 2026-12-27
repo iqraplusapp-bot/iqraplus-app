@@ -1,131 +1,985 @@
-import React from 'react';
-import { LogOut, Moon, Sun, User } from 'lucide-react';
-import { useApp } from '../contexts/AppContext';
-import { CITIES } from '../lib/prayerTimes';
-import { LANGUAGE_OPTIONS, STRINGS } from '../lib/i18n';
+import React, { useEffect, useState } from 'react';
+import {
+  ArrowRight,
+  BookOpen,
+  Building2,
+  Check,
+  Copy,
+  Crosshair,
+  Globe,
+  GraduationCap,
+  Headphones,
+  LogOut,
+  Mail,
+  MapPin,
+  Moon,
+  RefreshCw,
+  Search,
+  Smartphone,
+  Sun,
+  Type,
+  User,
+  UserCheck,
+  Users,
+} from 'lucide-react';
+import { useApp, type AccountRole } from '../contexts/AppContext';
+import { CITIES, type CityPreset } from '../lib/prayerTimes';
+import { LANGUAGE_OPTIONS, STRINGS, type AppLanguage } from '../lib/i18n';
 import { PWAInstallButton } from './PWAInstallButton';
 
+const READER_PREFS_KEY = 'iqraplus_reader_prefs_v1';
+const SUPPORT_EMAIL = 'iqraplusapp@gmail.com';
+
+interface ReaderPrefs {
+  arabicSize: 'sm' | 'md' | 'lg' | 'xl';
+  showTranslation: boolean;
+  showLatin: boolean;
+  qari: string;
+}
+
+const DEFAULT_PREFS: ReaderPrefs = {
+  arabicSize: 'md',
+  showTranslation: true,
+  showLatin: true,
+  qari: 'Alafasy',
+};
+
+const PRAYER_METHODS: { id: number; label: string; region: string }[] = [
+  { id: 20, label: 'Kemenag RI (Standard 20°/18°)', region: 'Indonesia' },
+  { id: 11, label: 'MUIS (Majlis Ugama Islam Singapura)', region: 'Singapura' },
+  { id: 4, label: 'Umm al-Qura University', region: 'Makkah / Saudi Arabia' },
+  { id: 3, label: 'Muslim World League (MWL)', region: 'Global / Eropa' },
+  { id: 2, label: 'ISNA (Islamic Society of North America)', region: 'Amerika Utara' },
+  { id: 5, label: 'Egyptian General Authority', region: 'Mesir & Afrika' },
+];
+
+const QARI_OPTIONS: { id: string; name: string }[] = [
+  { id: 'Alafasy', name: 'Mishary Rashid Alafasy' },
+  { id: 'Husary', name: 'Mahmoud Khalil Al-Husary' },
+  { id: 'Sudais', name: 'Abdurrahman As-Sudais' },
+  { id: 'Minshawi', name: 'Muhammad Siddiq Al-Minshawi' },
+];
+
+const ARABIC_SIZE_MAP: Record<ReaderPrefs['arabicSize'], { cls: string; id: string; en: string; ar: string }> = {
+  sm: { cls: 'text-xl', id: 'Kecil', en: 'Small', ar: 'صغير' },
+  md: { cls: 'text-2xl', id: 'Normal', en: 'Medium', ar: 'متوسط' },
+  lg: { cls: 'text-3xl', id: 'Besar', en: 'Large', ar: 'كبير' },
+  xl: { cls: 'text-4xl', id: 'Ekstra', en: 'XL', ar: 'كبير جداً' },
+};
+
+interface NominatimItem {
+  place_id: number;
+  display_name: string;
+  lat: string;
+  lon: string;
+  address?: {
+    city?: string;
+    town?: string;
+    county?: string;
+    state?: string;
+    country_code?: string;
+    country?: string;
+  };
+}
+
+const COPY: Record<
+  AppLanguage,
+  {
+    subtitle: string;
+    accountSection: string;
+    activeRoleLabel: string;
+    openKelas: string;
+    xpLabel: string;
+    streakLabel: string;
+    placementLabel: string;
+    langSection: string;
+    translationLabel: string;
+    translationByLang: Record<AppLanguage, string>;
+    methodLabel: string;
+    methodDesc: string;
+    locationSection: string;
+    currentLocLabel: string;
+    sourceOnline: string;
+    sourceOffline: string;
+    gpsBtn: string;
+    gpsLoading: string;
+    gpsSuccess: string;
+    gpsError: string;
+    searchPlaceholder: string;
+    searchBtn: string;
+    searchEmpty: string;
+    searchError: string;
+    citySelected: (name: string) => string;
+    quickPresetLabel: string;
+    appearanceSection: string;
+    themeLight: string;
+    themeDark: string;
+    arabicSizeTitle: string;
+    arabicSizeDesc: string;
+    showTranslationTitle: string;
+    showTranslationDesc: string;
+    showLatinTitle: string;
+    showLatinDesc: string;
+    qariTitle: string;
+    qariDesc: string;
+    pwaSection: string;
+    cacheTitle: string;
+    cacheDesc: string;
+    clearCacheBtn: string;
+    cacheCleared: string;
+    aboutSection: string;
+    aboutDesc: string;
+    copyEmail: string;
+    copiedEmail: string;
+    prefsSaved: string;
+  }
+> = {
+  id: {
+    subtitle: 'Atur akun multi-tenant, bahasa & terjemahan Al-Qur\'an, lokasi jadwal sholat, tampilan baca, dan aplikasi offline.',
+    accountSection: 'Akun & Mode Peran',
+    activeRoleLabel: 'Mode Akun Aktif',
+    openKelas: 'Kelola Kelas & Lembaga',
+    xpLabel: 'Total XP',
+    streakLabel: 'Konsistensi',
+    placementLabel: 'Level Ta\'lim',
+    langSection: 'Bahasa Aplikasi & Terjemahan Al-Qur\'an',
+    translationLabel: 'Terjemahan Al-Qur\'an Aktif',
+    translationByLang: {
+      id: 'Terjemahan Kementerian Agama RI (Bahasa Indonesia)',
+      en: 'Saheeh International (English Translation)',
+      ar: 'التفسير الميسر — Bahasa Arab (RTL)',
+    },
+    methodLabel: 'Metode Perhitungan Waktu Sholat',
+    methodDesc: 'Menyesuaikan jadwal Subuh, Isya, dan waktu sholat harian sesuai otoritas wilayah Anda.',
+    locationSection: 'Lokasi & Jadwal Sholat',
+    currentLocLabel: 'Lokasi Aktif Saat Ini',
+    sourceOnline: 'Tersinkron Online',
+    sourceOffline: 'Mode Offline',
+    gpsBtn: 'Deteksi GPS',
+    gpsLoading: 'Mendeteksi...',
+    gpsSuccess: 'Lokasi berhasil diperbarui dari GPS.',
+    gpsError: 'Izin lokasi ditolak atau tidak tersedia.',
+    searchPlaceholder: 'Cari kota / kabupaten (contoh: Depok, Penang, Cairo)...',
+    searchBtn: 'Cari',
+    searchEmpty: 'Kota tidak ditemukan. Coba kata kunci lain.',
+    searchError: 'Gagal mencari kota online. Gunakan daftar kota cepat.',
+    citySelected: (name) => `Lokasi diubah ke ${name}.`,
+    quickPresetLabel: 'Pilih Cepat Kota Populer',
+    appearanceSection: 'Tampilan & Kenyamanan Baca',
+    themeLight: 'Terang',
+    themeDark: 'Gelap',
+    arabicSizeTitle: 'Ukuran Huruf Arab',
+    arabicSizeDesc: 'Sesuaikan kenyamanan membaca mushaf, doa harian, dan dzikir.',
+    showTranslationTitle: 'Tampilkan Terjemahan',
+    showTranslationDesc: 'Menampilkan arti ayat di bawah teks Arab pada mode baca.',
+    showLatinTitle: 'Tampilkan Transliterasi Latin',
+    showLatinDesc: 'Membantu pembaca pemula mengikuti pelafalan ayat dan doa.',
+    qariTitle: 'Pilihan Qari Murottal',
+    qariDesc: 'Preferensi suara qari utama untuk pembelajaran dan tadarus.',
+    pwaSection: 'Aplikasi PWA & Cache Offline',
+    cacheTitle: 'Cache Jadwal Sholat Harian',
+    cacheDesc: 'Bersihkan cache jadwal sholat lokal jika ingin memuat ulang data terbaru dari server.',
+    clearCacheBtn: 'Muat Ulang Cache',
+    cacheCleared: 'Cache jadwal sholat dibersihkan.',
+    aboutSection: 'Tentang iqra+',
+    aboutDesc: 'Platform pembelajaran Al-Qur\'an, sarana ibadah harian, dan kelas multi-tenant bebas iklan.',
+    copyEmail: 'Salin Email',
+    copiedEmail: 'Email resmi iqra+ disalin.',
+    prefsSaved: 'Preferensi baca disimpan.',
+  },
+  en: {
+    subtitle: 'Configure your multi-tenant role, language & Qur\'an translation, prayer location, reading typography, and offline app.',
+    accountSection: 'Account & Role Mode',
+    activeRoleLabel: 'Active Account Mode',
+    openKelas: 'Manage Classes & Org',
+    xpLabel: 'Total XP',
+    streakLabel: 'Streak',
+    placementLabel: 'Ta\'lim Level',
+    langSection: 'App Language & Qur\'an Translation',
+    translationLabel: 'Active Qur\'an Translation',
+    translationByLang: {
+      id: 'Indonesian Ministry of Religious Affairs',
+      en: 'Saheeh International (English)',
+      ar: 'Tafsir Al-Muyassar — Arabic (RTL)',
+    },
+    methodLabel: 'Prayer Calculation Method',
+    methodDesc: 'Adjusts Fajr, Isha, and daily prayer times to match your regional authority.',
+    locationSection: 'Location & Prayer Times',
+    currentLocLabel: 'Currently Active Location',
+    sourceOnline: 'Synced Online',
+    sourceOffline: 'Offline Mode',
+    gpsBtn: 'Detect GPS',
+    gpsLoading: 'Locating...',
+    gpsSuccess: 'Location updated via GPS.',
+    gpsError: 'Location permission denied or unavailable.',
+    searchPlaceholder: 'Search city or town (e.g. London, Cairo, Surabaya)...',
+    searchBtn: 'Search',
+    searchEmpty: 'No matching city found. Try another query.',
+    searchError: 'Unable to search cities online. Use the quick list below.',
+    citySelected: (name) => `Location changed to ${name}.`,
+    quickPresetLabel: 'Quick Select Popular Cities',
+    appearanceSection: 'Appearance & Reading Comfort',
+    themeLight: 'Light',
+    themeDark: 'Dark',
+    arabicSizeTitle: 'Arabic Font Size',
+    arabicSizeDesc: 'Adjust readability for Mushaf, daily duas, and dzikir.',
+    showTranslationTitle: 'Show Translation',
+    showTranslationDesc: 'Display verse meanings beneath the Arabic text.',
+    showLatinTitle: 'Show Latin Transliteration',
+    showLatinDesc: 'Helps beginners follow the pronunciation of verses and duas.',
+    qariTitle: 'Preferred Reciter (Qari)',
+    qariDesc: 'Primary recitation voice for learning and tadarus.',
+    pwaSection: 'PWA App & Offline Cache',
+    cacheTitle: 'Daily Prayer Cache',
+    cacheDesc: 'Clear cached prayer schedules to fetch fresh times from the server.',
+    clearCacheBtn: 'Refresh Cache',
+    cacheCleared: 'Prayer time cache cleared.',
+    aboutSection: 'About iqra+',
+    aboutDesc: 'Ad-free Qur\'an learning platform, daily worship toolkit, and multi-tenant classroom hub.',
+    copyEmail: 'Copy Email',
+    copiedEmail: 'Support email copied.',
+    prefsSaved: 'Reading preferences saved.',
+  },
+  ar: {
+    subtitle: 'اضبط حسابك متعدد الأدوار، واللغة والترجمة، وموقع مواقيت الصلاة، وراحة القراءة، والتطبيق دون إنترنت.',
+    accountSection: 'الحساب ووضع الدور',
+    activeRoleLabel: 'وضع الحساب الحالي',
+    openKelas: 'إدارة الفصول والمؤسسة',
+    xpLabel: 'مجموع النقاط',
+    streakLabel: 'الاستمرارية',
+    placementLabel: 'مستوى التعليم',
+    langSection: 'لغة التطبيق وترجمة القرآن الكريم',
+    translationLabel: 'الترجمة المعتمدة للقرآن',
+    translationByLang: {
+      id: 'ترجمة وزارة الشؤون الدينية الإندونيسية',
+      en: 'ترجمة صحيح إنترناشيونال الإنجليزية',
+      ar: 'التفسير الميسّر — اللغة العربية (RTL)',
+    },
+    methodLabel: 'طريقة حساب مواقيت الصلاة',
+    methodDesc: 'تضبط وقت الفجر والعشاء وسائر الصلوات وفق الهيئة المعتمدة في منطقتك.',
+    locationSection: 'الموقع ومواقيت الصلاة',
+    currentLocLabel: 'الموقع النشط حالياً',
+    sourceOnline: 'متصل ومحدّث',
+    sourceOffline: 'وضع عدم الاتصال',
+    gpsBtn: 'تحديد عبر GPS',
+    gpsLoading: 'جارٍ التحديد...',
+    gpsSuccess: 'تم تحديث الموقع بنجاح عبر GPS.',
+    gpsError: 'تم رفض إذن الموقع أو غير متاح.',
+    searchPlaceholder: 'ابحث عن مدينة (مثال: القاهرة، دبي، جاكرتا)...',
+    searchBtn: 'بحث',
+    searchEmpty: 'لم يتم العثور على مدينة مطابقة.',
+    searchError: 'تعذر البحث عبر الإنترنت. اختر من القائمة السريعة.',
+    citySelected: (name) => `تم تغيير الموقع إلى ${name}.`,
+    quickPresetLabel: 'اختيار سريع للمدن الشائعة',
+    appearanceSection: 'المظهر وراحة القراءة',
+    themeLight: 'فاتح',
+    themeDark: 'داكن',
+    arabicSizeTitle: 'حجم الخط العربي',
+    arabicSizeDesc: 'اضبط وضوح الخط للمصحف والأدعية والأذكار.',
+    showTranslationTitle: 'إظهار الترجمة',
+    showTranslationDesc: 'عرض معاني الآيات أسفل النص العربي.',
+    showLatinTitle: 'إظهار النطق اللاتيني',
+    showLatinDesc: 'يساعد المبتدئين على نطق الآيات والأدعية.',
+    qariTitle: 'القارئ المفضّل',
+    qariDesc: 'صوت التلاوة الرئيسي للتعلم والتدارس.',
+    pwaSection: 'تطبيق PWA والذاكرة المؤقتة',
+    cacheTitle: 'ذاكرة مواقيت الصلاة',
+    cacheDesc: 'امسح الذاكرة المؤقتة لإعادة تحميل أحدث مواقيت الصلاة.',
+    clearCacheBtn: 'تحديث الذاكرة',
+    cacheCleared: 'تم مسح ذاكرة مواقيت الصلاة.',
+    aboutSection: 'حول iqra+',
+    aboutDesc: 'منصة لتعلّم القرآن الكريم وأدوات العبادة اليومية والفصول متعددة الأدوار بدون إعلانات.',
+    copyEmail: 'نسخ البريد',
+    copiedEmail: 'تم نسخ البريد الرسمي.',
+    prefsSaved: 'تم حفظ تفضيلات القراءة.',
+  },
+};
+
 export const SettingsView: React.FC = () => {
-  const { user, signInWithGoogle, signOutUser, darkMode, toggleDarkMode, language, setLanguage, city, setCity } = useApp();
-  const s = STRINGS[language].settingsView;
+  const {
+    user,
+    signInWithGoogle,
+    signOutUser,
+    darkMode,
+    toggleDarkMode,
+    language,
+    setLanguage,
+    city,
+    setCity,
+    prayerSchedule,
+    activeRole,
+    setActiveRole,
+    setView,
+    xp,
+    streakDays,
+    placementLevel,
+    showToast,
+  } = useApp();
+
   const t = STRINGS[language];
+  const s = t.settingsView;
+  const c = COPY[language];
+
+  const [prefs, setPrefs] = useState<ReaderPrefs>(() => {
+    try {
+      const raw = localStorage.getItem(READER_PREFS_KEY);
+      if (raw) return { ...DEFAULT_PREFS, ...(JSON.parse(raw) as Partial<ReaderPrefs>) };
+    } catch {
+      // ignore
+    }
+    return DEFAULT_PREFS;
+  });
+
+  const [gpsLoading, setGpsLoading] = useState(false);
+  const [cityQuery, setCityQuery] = useState('');
+  const [searchResults, setSearchResults] = useState<NominatimItem[]>([]);
+  const [searching, setSearching] = useState(false);
+  const [searchMsg, setSearchMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(READER_PREFS_KEY, JSON.stringify(prefs));
+    } catch {
+      // ignore
+    }
+  }, [prefs]);
+
+  const updatePref = <K extends keyof ReaderPrefs>(key: K, value: ReaderPrefs[K]) => {
+    setPrefs((prev) => ({ ...prev, [key]: value }));
+    showToast(c.prefsSaved);
+  };
+
+  const roleOptions: {
+    id: AccountRole;
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+    tint: string;
+  }[] = [
+    { id: 'santri', label: t.roleLabels.santri, icon: GraduationCap, tint: 'bg-teal-50 text-teal-700 dark:bg-teal-950/60 dark:text-teal-300' },
+    { id: 'guru', label: t.roleLabels.guru, icon: Users, tint: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300' },
+    { id: 'institusi', label: t.roleLabels.institusi, icon: Building2, tint: 'bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300' },
+    { id: 'orangtua', label: t.roleLabels.orangtua, icon: UserCheck, tint: 'bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300' },
+  ];
+
+  const handleDetectGps = () => {
+    if (!navigator.geolocation) {
+      showToast(c.gpsError);
+      return;
+    }
+    setGpsLoading(true);
+    navigator.geolocation.getCurrentPosition(
+      async (pos) => {
+        const lat = pos.coords.latitude;
+        const lng = pos.coords.longitude;
+        let detectedName = 'Lokasi GPS';
+        let countryCode = city.country || 'ID';
+        try {
+          const res = await fetch(
+            `https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lng}&zoom=10&accept-language=${language}`
+          );
+          if (res.ok) {
+            const data = (await res.json()) as { address?: NominatimItem['address'] };
+            detectedName =
+              data.address?.city ||
+              data.address?.town ||
+              data.address?.county ||
+              data.address?.state ||
+              detectedName;
+            if (data.address?.country_code) {
+              countryCode = data.address.country_code.toUpperCase();
+            }
+          }
+        } catch {
+          // keep fallback label
+        }
+        const newCity: CityPreset = {
+          name: detectedName,
+          country: countryCode,
+          lat,
+          lng,
+          timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Jakarta',
+          method: city.method,
+        };
+        setCity(newCity);
+        setGpsLoading(false);
+        showToast(c.gpsSuccess);
+      },
+      () => {
+        setGpsLoading(false);
+        showToast(c.gpsError);
+      },
+      { timeout: 10000 }
+    );
+  };
+
+  const handleSearchCity = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const q = cityQuery.trim();
+    if (q.length < 2) return;
+    setSearching(true);
+    setSearchMsg(null);
+    setSearchResults([]);
+    try {
+      const res = await fetch(
+        `https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&limit=5&q=${encodeURIComponent(q)}&accept-language=${language}`
+      );
+      if (!res.ok) throw new Error('HTTP');
+      const items = (await res.json()) as NominatimItem[];
+      if (items.length === 0) {
+        setSearchMsg(c.searchEmpty);
+      } else {
+        setSearchResults(items);
+      }
+    } catch {
+      setSearchMsg(c.searchError);
+    } finally {
+      setSearching(false);
+    }
+  };
+
+  const pickSearchResult = (item: NominatimItem) => {
+    const shortName =
+      item.address?.city ||
+      item.address?.town ||
+      item.address?.county ||
+      item.display_name.split(',')[0] ||
+      'Kota';
+    const cc = item.address?.country_code?.toUpperCase() || 'ID';
+    const autoMethod = cc === 'SG' ? 11 : cc === 'SA' ? 4 : cc === 'ID' ? 20 : city.method;
+    setCity({
+      name: shortName,
+      country: cc,
+      lat: Number(item.lat),
+      lng: Number(item.lon),
+      timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Jakarta',
+      method: autoMethod,
+    });
+    setSearchResults([]);
+    setCityQuery('');
+    showToast(c.citySelected(shortName));
+  };
+
+  const handleClearPrayerCache = () => {
+    try {
+      const keysToRemove: string[] = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith('iqraplus_prayer_')) keysToRemove.push(k);
+      }
+      keysToRemove.forEach((k) => localStorage.removeItem(k));
+    } catch {
+      // ignore
+    }
+    // Re-trigger fetchPrayerTimes by assigning a fresh object reference
+    setCity({ ...city });
+    showToast(c.cacheCleared);
+  };
+
+  const currentMethodMeta = PRAYER_METHODS.find((m) => m.id === city.method) ?? PRAYER_METHODS[0];
 
   return (
-    <div className="max-w-2xl space-y-6 pb-10">
-      <div className="flex items-center gap-4">
+    <div className="max-w-4xl space-y-6 pb-10">
+      {/* Header Lockup */}
+      <div className="flex items-start gap-4">
         <img
           src="/icon.svg"
           alt="iqra+"
           className="w-12 h-12 rounded-2xl shadow-sm shrink-0"
         />
-        <div>
+        <div className="min-w-0">
           <p className="text-xs font-medium text-[#0F5132] dark:text-[#7BC49A]">{s.eyebrow}</p>
           <h1 className="mt-0.5 text-2xl sm:text-3xl font-semibold tracking-tight text-[#17211C] dark:text-[#EEF2EE]">
             {s.heading}
           </h1>
+          <p className="mt-1 text-xs sm:text-sm text-[#5E6E66] dark:text-[#8FA097] max-w-2xl leading-relaxed">
+            {c.subtitle}
+          </p>
         </div>
       </div>
 
-      {/* Account */}
-      <section className="rounded-2xl border border-[#DCE3DD] dark:border-[#24302A] bg-white dark:bg-[#131A17] p-6 space-y-4">
-        <h2 className="text-base font-semibold text-[#17211C] dark:text-[#EEF2EE]">{s.syncTitle}</h2>
+      {/* 1. Akun & Mode Peran Multi-Tenant */}
+      <section className="rounded-3xl border border-[#DCE3DD] dark:border-[#24302A] bg-white dark:bg-[#131A17] p-5 sm:p-6 space-y-5">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-base font-semibold text-[#17211C] dark:text-[#EEF2EE]">
+            {c.accountSection}
+          </h2>
+          <button
+            onClick={() => setView('kelas')}
+            className="inline-flex items-center gap-1 text-xs font-semibold text-[#0F5132] dark:text-[#7BC49A] hover:underline"
+          >
+            <span>{c.openKelas}</span>
+            <ArrowRight className={`w-3.5 h-3.5 ${language === 'ar' ? 'rotate-180' : ''}`} />
+          </button>
+        </div>
+
         {user ? (
-          <div className="flex flex-wrap items-center justify-between gap-4">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-full bg-[#E8F1EC] dark:bg-[#173024] flex items-center justify-center text-[#0F5132] dark:text-[#7BC49A]">
+          <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl bg-[#F4F7F4] dark:bg-[#19221E] p-4">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-11 h-11 rounded-full bg-[#E8F1EC] dark:bg-[#173024] flex items-center justify-center text-[#0F5132] dark:text-[#7BC49A] shrink-0">
                 <User className="w-5 h-5" />
               </div>
-              <div>
-                <p className="text-sm font-semibold">{user.displayName || s.defaultUser}</p>
-                <p className="text-xs text-[#5E6E66] dark:text-[#8FA097]">{user.email}</p>
+              <div className="min-w-0">
+                <p className="text-sm font-semibold text-[#17211C] dark:text-[#EEF2EE] truncate">
+                  {user.displayName || s.defaultUser}
+                </p>
+                <p className="text-xs text-[#5E6E66] dark:text-[#8FA097] truncate">{user.email}</p>
               </div>
             </div>
             <button
               onClick={signOutUser}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-[#CFD8D1] dark:border-[#2C3A33] text-sm font-medium hover:bg-black/5 dark:hover:bg-white/5"
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl border border-[#CFD8D1] dark:border-[#2C3A33] bg-white dark:bg-[#0D1210] text-xs font-semibold hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
             >
-              <LogOut className="w-4 h-4" />
+              <LogOut className="w-3.5 h-3.5" />
               <span>{s.signOut}</span>
             </button>
           </div>
         ) : (
-          <div className="space-y-3">
-            <p className="text-sm text-[#4F5E56] dark:text-[#9FB0A7]">{s.syncDesc}</p>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 rounded-2xl bg-[#F4F7F4] dark:bg-[#19221E] p-4">
+            <p className="text-xs sm:text-sm text-[#4F5E56] dark:text-[#9FB0A7] leading-relaxed max-w-lg">
+              {s.syncDesc}
+            </p>
             <button
               onClick={signInWithGoogle}
-              className="px-5 py-2.5 rounded-lg bg-[#0F5132] text-white text-sm font-medium hover:bg-[#0B3E26] transition-colors"
+              className="px-5 py-2.5 rounded-xl bg-[#0F5132] text-white text-xs sm:text-sm font-semibold hover:bg-[#0B3E26] transition-colors whitespace-nowrap shrink-0"
             >
               {s.signInGoogle}
             </button>
           </div>
         )}
-      </section>
 
-      {/* Appearance & Language */}
-      <section className="rounded-2xl border border-[#DCE3DD] dark:border-[#24302A] bg-white dark:bg-[#131A17] p-6 divide-y divide-[#DCE3DD] dark:divide-[#24302A]">
-        <div className="pb-4 flex flex-wrap items-center justify-between gap-4">
-          <div>
-            <p className="text-sm font-medium">{s.themeTitle}</p>
-            <p className="text-xs text-[#5E6E66] dark:text-[#8FA097]">{s.themeDesc}</p>
+        {/* Active Role Switcher */}
+        <div className="space-y-2.5">
+          <p className="text-xs font-medium text-[#5E6E66] dark:text-[#8FA097]">{c.activeRoleLabel}</p>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+            {roleOptions.map((opt) => {
+              const Icon = opt.icon;
+              const active = activeRole === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  onClick={() => setActiveRole(opt.id)}
+                  className={`flex items-center gap-2.5 p-3 rounded-2xl border text-start transition-colors ${
+                    active
+                      ? 'border-[#0F5132] bg-[#E8F1EC] dark:border-[#7BC49A] dark:bg-[#173024]'
+                      : 'border-[#DCE3DD] dark:border-[#24302A] hover:bg-black/[0.03] dark:hover:bg-white/[0.03]'
+                  }`}
+                >
+                  <span className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${opt.tint}`}>
+                    <Icon className="w-4 h-4" />
+                  </span>
+                  <span className={`text-xs font-semibold truncate flex-1 ${active ? 'text-[#0F5132] dark:text-[#8AD1A8]' : 'text-[#314038] dark:text-[#C4D3CB]'}`}>
+                    {opt.label}
+                  </span>
+                  {active && <Check className="w-3.5 h-3.5 text-[#0F5132] dark:text-[#7BC49A] shrink-0" />}
+                </button>
+              );
+            })}
           </div>
-          <button
-            onClick={toggleDarkMode}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-[#CFD8D1] dark:border-[#2C3A33] text-sm font-medium hover:bg-black/[0.03] dark:hover:bg-white/[0.04] transition-colors"
-          >
-            {darkMode ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4 text-[#0F5132]" />}
-            <span>{darkMode ? t.lightMode : t.darkMode}</span>
-          </button>
         </div>
 
-        <div className="py-4 flex flex-wrap items-center justify-between gap-4">
+        {/* Account Compact Summary */}
+        <div className="grid grid-cols-3 gap-3 pt-2 border-t border-[#E6ECE7] dark:border-[#1E2823]">
           <div>
-            <p className="text-sm font-medium">{s.langTitle}</p>
+            <p className="text-[11px] text-[#5E6E66] dark:text-[#8FA097]">{c.xpLabel}</p>
+            <p className="font-mono text-lg font-semibold tabular-nums text-[#17211C] dark:text-[#EEF2EE]">{xp}</p>
+          </div>
+          <div>
+            <p className="text-[11px] text-[#5E6E66] dark:text-[#8FA097]">{c.streakLabel}</p>
+            <p className="font-mono text-lg font-semibold tabular-nums text-[#0F5132] dark:text-[#7BC49A]">{streakDays}d</p>
+          </div>
+          <div>
+            <p className="text-[11px] text-[#5E6E66] dark:text-[#8FA097]">{c.placementLabel}</p>
+            <p className="font-mono text-lg font-semibold tabular-nums text-[#17211C] dark:text-[#EEF2EE]">
+              {placementLevel ? `Jilid ${placementLevel}` : '—'}
+            </p>
+          </div>
+        </div>
+      </section>
+
+      {/* 2. Bahasa Aplikasi & Terjemahan Al-Qur'an */}
+      <section className="rounded-3xl border border-[#DCE3DD] dark:border-[#24302A] bg-white dark:bg-[#131A17] p-5 sm:p-6 space-y-5">
+        <div className="flex items-center gap-3">
+          <span className="w-9 h-9 rounded-xl bg-teal-50 text-teal-700 dark:bg-teal-950/60 dark:text-teal-300 flex items-center justify-center shrink-0">
+            <Globe className="w-4 h-4" />
+          </span>
+          <div>
+            <h2 className="text-base font-semibold text-[#17211C] dark:text-[#EEF2EE]">{c.langSection}</h2>
             <p className="text-xs text-[#5E6E66] dark:text-[#8FA097]">{s.langDesc}</p>
           </div>
-          <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-[#E9EEEA] dark:bg-[#19221E]">
-            {LANGUAGE_OPTIONS.map((opt) => (
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+          {LANGUAGE_OPTIONS.map((opt) => {
+            const active = language === opt.code;
+            return (
               <button
                 key={opt.code}
                 onClick={() => setLanguage(opt.code)}
-                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors ${
-                  language === opt.code
-                    ? 'bg-white dark:bg-[#0D1210] text-[#0F5132] dark:text-[#7BC49A] shadow-sm'
-                    : 'text-[#4F5E56] dark:text-[#9FB0A7] hover:text-[#17211C] dark:hover:text-[#EEF2EE]'
+                className={`p-3.5 rounded-2xl border text-start transition-colors flex items-center justify-between gap-2 ${
+                  active
+                    ? 'border-[#0F5132] bg-[#E8F1EC] dark:border-[#7BC49A] dark:bg-[#173024]'
+                    : 'border-[#DCE3DD] dark:border-[#24302A] hover:bg-black/[0.03] dark:hover:bg-white/[0.03]'
                 }`}
               >
-                {opt.label}
+                <div>
+                  <p className={`text-sm font-semibold ${active ? 'text-[#0F5132] dark:text-[#8AD1A8]' : 'text-[#17211C] dark:text-[#EEF2EE]'}`}>
+                    {opt.label}
+                  </p>
+                  <p className="text-[11px] text-[#5E6E66] dark:text-[#8FA097] mt-0.5">
+                    {opt.code.toUpperCase()} {opt.code === 'ar' ? '· RTL' : '· LTR'}
+                  </p>
+                </div>
+                {active && <Check className="w-4 h-4 text-[#0F5132] dark:text-[#7BC49A] shrink-0" />}
               </button>
-            ))}
+            );
+          })}
+        </div>
+
+        <div className="rounded-2xl bg-[#F4F7F4] dark:bg-[#19221E] p-4 flex items-start gap-3">
+          <BookOpen className="w-4 h-4 text-[#0F5132] dark:text-[#7BC49A] mt-0.5 shrink-0" />
+          <div className="min-w-0">
+            <p className="text-[11px] font-medium text-[#5E6E66] dark:text-[#8FA097]">{c.translationLabel}</p>
+            <p className="text-xs sm:text-sm font-semibold text-[#17211C] dark:text-[#EEF2EE] mt-0.5">
+              {c.translationByLang[language]}
+            </p>
           </div>
         </div>
 
-        <div className="py-4 flex flex-wrap items-center justify-between gap-4">
-          <div>
-            <p className="text-sm font-medium">{s.cityTitle}</p>
-            <p className="text-xs text-[#5E6E66] dark:text-[#8FA097]">{s.cityDesc}</p>
+        <div className="pt-2 border-t border-[#E6ECE7] dark:border-[#1E2823] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="max-w-md">
+            <p className="text-sm font-medium text-[#17211C] dark:text-[#EEF2EE]">{c.methodLabel}</p>
+            <p className="text-xs text-[#5E6E66] dark:text-[#8FA097]">{c.methodDesc}</p>
           </div>
           <select
-            value={city.name}
+            value={city.method}
             onChange={(e) => {
-              const found = CITIES.find((c) => c.name === e.target.value);
-              if (found) setCity(found);
+              const method = Number(e.target.value);
+              setCity({ ...city, method });
+              showToast(c.prefsSaved);
             }}
-            className="rounded-lg border border-[#CFD8D1] dark:border-[#2C3A33] bg-[#FAFBF9] dark:bg-[#0D1210] px-3 py-2 text-sm"
+            className="rounded-xl border border-[#CFD8D1] dark:border-[#2C3A33] bg-[#FAFBF9] dark:bg-[#0D1210] px-3.5 py-2 text-xs sm:text-sm font-medium"
           >
-            {CITIES.map((c) => (
-              <option key={c.name} value={c.name}>
-                {c.name} ({c.country})
+            {PRAYER_METHODS.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.label} — {m.region}
               </option>
             ))}
           </select>
         </div>
+      </section>
 
-        <div className="pt-4 flex flex-wrap items-center justify-between gap-4">
+      {/* 3. Lokasi, GPS & Pencarian Kota Online */}
+      <section className="rounded-3xl border border-[#DCE3DD] dark:border-[#24302A] bg-white dark:bg-[#131A17] p-5 sm:p-6 space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <span className="w-9 h-9 rounded-xl bg-sky-50 text-sky-700 dark:bg-sky-950/60 dark:text-sky-300 flex items-center justify-center shrink-0">
+              <MapPin className="w-4 h-4" />
+            </span>
+            <div>
+              <h2 className="text-base font-semibold text-[#17211C] dark:text-[#EEF2EE]">{c.locationSection}</h2>
+              <p className="text-xs text-[#5E6E66] dark:text-[#8FA097]">{s.cityDesc}</p>
+            </div>
+          </div>
+
+          <button
+            onClick={handleDetectGps}
+            disabled={gpsLoading}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0F5132] text-white text-xs font-semibold hover:bg-[#0B3E26] disabled:opacity-60 transition-colors shrink-0"
+          >
+            <Crosshair className={`w-3.5 h-3.5 ${gpsLoading ? 'animate-spin' : ''}`} />
+            <span>{gpsLoading ? c.gpsLoading : c.gpsBtn}</span>
+          </button>
+        </div>
+
+        {/* Active City Info Box */}
+        <div className="rounded-2xl bg-[#F4F7F4] dark:bg-[#19221E] p-4 flex flex-wrap items-center justify-between gap-3">
           <div>
-            <p className="text-sm font-medium">{s.pwaTitle}</p>
-            <p className="text-xs text-[#5E6E66] dark:text-[#8FA097]">{s.pwaDesc}</p>
+            <p className="text-[11px] text-[#5E6E66] dark:text-[#8FA097]">{c.currentLocLabel}</p>
+            <p className="text-base font-semibold text-[#17211C] dark:text-[#EEF2EE]">
+              {city.name} <span className="text-xs font-normal text-[#5E6E66] dark:text-[#8FA097]">({city.country})</span>
+            </p>
+            <p className="text-[11px] font-mono tabular-nums text-[#5E6E66] dark:text-[#8FA097] mt-0.5">
+              {city.lat.toFixed(4)}, {city.lng.toFixed(4)} · {currentMethodMeta.label}
+            </p>
+          </div>
+          <span
+            className={`text-[11px] font-semibold px-2.5 py-1 rounded-lg ${
+              prayerSchedule?.source === 'online'
+                ? 'bg-[#E8F1EC] text-[#0F5132] dark:bg-[#173024] dark:text-[#8AD1A8]'
+                : 'bg-amber-50 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+            }`}
+          >
+            {prayerSchedule?.source === 'online' ? c.sourceOnline : c.sourceOffline}
+          </span>
+        </div>
+
+        {/* Online City Search (OpenStreetMap Nominatim) */}
+        <div className="space-y-2.5">
+          <form onSubmit={handleSearchCity} className="flex items-center gap-2">
+            <div className="relative flex-1">
+              <Search className="w-4 h-4 text-[#6A7A72] absolute start-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={cityQuery}
+                onChange={(e) => setCityQuery(e.target.value)}
+                placeholder={c.searchPlaceholder}
+                className="w-full ps-9 pe-3 py-2.5 rounded-xl border border-[#CFD8D1] dark:border-[#2C3A33] bg-[#FAFBF9] dark:bg-[#0D1210] text-xs sm:text-sm focus:outline-none focus:border-[#0F5132] dark:focus:border-[#7BC49A]"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={searching || cityQuery.trim().length < 2}
+              className="px-4 py-2.5 rounded-xl border border-[#CFD8D1] dark:border-[#2C3A33] text-xs sm:text-sm font-semibold hover:bg-black/[0.04] dark:hover:bg-white/[0.04] disabled:opacity-50 transition-colors shrink-0"
+            >
+              {searching ? '...' : c.searchBtn}
+            </button>
+          </form>
+
+          {searchMsg && (
+            <p className="text-xs text-[#5E6E66] dark:text-[#8FA097] px-1">{searchMsg}</p>
+          )}
+
+          {searchResults.length > 0 && (
+            <div className="rounded-2xl border border-[#DCE3DD] dark:border-[#24302A] divide-y divide-[#E6ECE7] dark:divide-[#1E2823] overflow-hidden">
+              {searchResults.map((item) => (
+                <button
+                  key={item.place_id}
+                  onClick={() => pickSearchResult(item)}
+                  className="w-full px-4 py-2.5 text-start hover:bg-[#E8F1EC]/60 dark:hover:bg-[#173024]/60 transition-colors flex items-center justify-between gap-3"
+                >
+                  <span className="text-xs sm:text-sm text-[#17211C] dark:text-[#EEF2EE] truncate">
+                    {item.display_name}
+                  </span>
+                  <span className="text-[11px] font-mono text-[#5E6E66] dark:text-[#8FA097] shrink-0">
+                    {Number(item.lat).toFixed(2)}, {Number(item.lon).toFixed(2)}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Quick City Presets */}
+        <div className="space-y-2">
+          <p className="text-xs font-medium text-[#5E6E66] dark:text-[#8FA097]">{c.quickPresetLabel}</p>
+          <div className="flex flex-wrap gap-2">
+            {CITIES.map((preset) => {
+              const active = city.name === preset.name;
+              return (
+                <button
+                  key={preset.name}
+                  onClick={() => {
+                    setCity(preset);
+                    showToast(c.citySelected(preset.name));
+                  }}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-medium transition-colors border ${
+                    active
+                      ? 'border-[#0F5132] bg-[#E8F1EC] text-[#0F5132] dark:border-[#7BC49A] dark:bg-[#173024] dark:text-[#8AD1A8]'
+                      : 'border-[#DCE3DD] dark:border-[#24302A] text-[#314038] dark:text-[#C4D3CB] hover:bg-black/[0.03] dark:hover:bg-white/[0.03]'
+                  }`}
+                >
+                  {preset.name}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </section>
+
+      {/* 4. Tampilan, Tema & Kenyamanan Baca */}
+      <section className="rounded-3xl border border-[#DCE3DD] dark:border-[#24302A] bg-white dark:bg-[#131A17] p-5 sm:p-6 divide-y divide-[#E6ECE7] dark:divide-[#1E2823]">
+        <div className="pb-5 flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <span className="w-9 h-9 rounded-xl bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300 flex items-center justify-center shrink-0">
+              {darkMode ? <Moon className="w-4 h-4" /> : <Sun className="w-4 h-4" />}
+            </span>
+            <div>
+              <h2 className="text-base font-semibold text-[#17211C] dark:text-[#EEF2EE]">{c.appearanceSection}</h2>
+              <p className="text-xs text-[#5E6E66] dark:text-[#8FA097]">{s.themeDesc}</p>
+            </div>
+          </div>
+
+          <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#E9EEEA] dark:bg-[#19221E]">
+            <button
+              onClick={() => darkMode && toggleDarkMode()}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                !darkMode ? 'bg-white text-[#0F5132] shadow-xs' : 'text-[#8FA097]'
+              }`}
+            >
+              <Sun className="w-3.5 h-3.5" />
+              <span>{c.themeLight}</span>
+            </button>
+            <button
+              onClick={() => !darkMode && toggleDarkMode()}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                darkMode ? 'bg-[#0D1210] text-[#7BC49A] shadow-xs' : 'text-[#5E6E66]'
+              }`}
+            >
+              <Moon className="w-3.5 h-3.5" />
+              <span>{c.themeDark}</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Arabic Font Size + Live Preview */}
+        <div className="py-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <Type className="w-4 h-4 text-[#0F5132] dark:text-[#7BC49A] shrink-0" />
+              <div>
+                <p className="text-sm font-medium text-[#17211C] dark:text-[#EEF2EE]">{c.arabicSizeTitle}</p>
+                <p className="text-xs text-[#5E6E66] dark:text-[#8FA097]">{c.arabicSizeDesc}</p>
+              </div>
+            </div>
+            <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#E9EEEA] dark:bg-[#19221E]">
+              {(['sm', 'md', 'lg', 'xl'] as const).map((sz) => (
+                <button
+                  key={sz}
+                  onClick={() => updatePref('arabicSize', sz)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                    prefs.arabicSize === sz
+                      ? 'bg-white dark:bg-[#0D1210] text-[#0F5132] dark:text-[#7BC49A] shadow-xs'
+                      : 'text-[#5E6E66] dark:text-[#8FA097]'
+                  }`}
+                >
+                  {ARABIC_SIZE_MAP[sz][language]}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="rounded-2xl bg-[#FFFEFA] dark:bg-[#19221E] border border-[#E6ECE7] dark:border-[#24302A] px-4 py-3 text-center space-y-1">
+            <p dir="rtl" className={`font-arabic leading-[2] text-[#17211C] dark:text-[#EEF2EE] ${ARABIC_SIZE_MAP[prefs.arabicSize].cls}`}>
+              بِسْمِ اللّٰهِ الرَّحْمٰنِ الرَّحِيْمِ
+            </p>
+            {prefs.showLatin && (
+              <p className="text-xs italic text-[#0F5132] dark:text-[#8AD1A8]">Bismillāhir-raḥmānir-raḥīm</p>
+            )}
+            {prefs.showTranslation && (
+              <p className="text-xs text-[#4F5E56] dark:text-[#9FB0A7]">
+                {language === 'en'
+                  ? 'In the name of Allah, the Entirely Merciful, the Especially Merciful.'
+                  : language === 'ar'
+                    ? 'بسم الله الذي وسعت رحمته كل شيء.'
+                    : 'Dengan nama Allah Yang Maha Pengasih, Maha Penyayang.'}
+              </p>
+            )}
+          </div>
+        </div>
+
+        {/* Translation & Latin Toggles */}
+        <div className="py-4 flex items-center justify-between gap-4">
+          <div>
+            <p className="text-sm font-medium text-[#17211C] dark:text-[#EEF2EE]">{c.showTranslationTitle}</p>
+            <p className="text-xs text-[#5E6E66] dark:text-[#8FA097]">{c.showTranslationDesc}</p>
+          </div>
+          <button
+            role="switch"
+            aria-checked={prefs.showTranslation}
+            onClick={() => updatePref('showTranslation', !prefs.showTranslation)}
+            className={`w-11 h-6 rounded-full transition-colors p-0.5 shrink-0 ${
+              prefs.showTranslation ? 'bg-[#0F5132]' : 'bg-[#CBD4CE] dark:bg-[#2F3D36]'
+            }`}
+          >
+            <span
+              className={`block w-5 h-5 rounded-full bg-white shadow-xs transition-transform ${
+                prefs.showTranslation ? 'translate-x-5 rtl:-translate-x-5' : 'translate-x-0'
+              }`}
+            />
+          </button>
+        </div>
+
+        <div className="py-4 flex items-center justify-between gap-4">
+          <div>
+            <p className="text-sm font-medium text-[#17211C] dark:text-[#EEF2EE]">{c.showLatinTitle}</p>
+            <p className="text-xs text-[#5E6E66] dark:text-[#8FA097]">{c.showLatinDesc}</p>
+          </div>
+          <button
+            role="switch"
+            aria-checked={prefs.showLatin}
+            onClick={() => updatePref('showLatin', !prefs.showLatin)}
+            className={`w-11 h-6 rounded-full transition-colors p-0.5 shrink-0 ${
+              prefs.showLatin ? 'bg-[#0F5132]' : 'bg-[#CBD4CE] dark:bg-[#2F3D36]'
+            }`}
+          >
+            <span
+              className={`block w-5 h-5 rounded-full bg-white shadow-xs transition-transform ${
+                prefs.showLatin ? 'translate-x-5 rtl:-translate-x-5' : 'translate-x-0'
+              }`}
+            />
+          </button>
+        </div>
+
+        {/* Preferred Qari */}
+        <div className="pt-4 flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-2.5">
+            <Headphones className="w-4 h-4 text-[#0F5132] dark:text-[#7BC49A] shrink-0" />
+            <div>
+              <p className="text-sm font-medium text-[#17211C] dark:text-[#EEF2EE]">{c.qariTitle}</p>
+              <p className="text-xs text-[#5E6E66] dark:text-[#8FA097]">{c.qariDesc}</p>
+            </div>
+          </div>
+          <select
+            value={prefs.qari}
+            onChange={(e) => updatePref('qari', e.target.value)}
+            className="rounded-xl border border-[#CFD8D1] dark:border-[#2C3A33] bg-[#FAFBF9] dark:bg-[#0D1210] px-3.5 py-2 text-xs sm:text-sm font-medium"
+          >
+            {QARI_OPTIONS.map((q) => (
+              <option key={q.id} value={q.id}>
+                {q.name}
+              </option>
+            ))}
+          </select>
+        </div>
+      </section>
+
+      {/* 5. Aplikasi PWA, Cache & Tentang iqra+ */}
+      <section className="rounded-3xl border border-[#DCE3DD] dark:border-[#24302A] bg-white dark:bg-[#131A17] p-5 sm:p-6 divide-y divide-[#E6ECE7] dark:divide-[#1E2823]">
+        <div className="pb-4 flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <span className="w-9 h-9 rounded-xl bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 flex items-center justify-center shrink-0">
+              <Smartphone className="w-4 h-4" />
+            </span>
+            <div>
+              <h2 className="text-base font-semibold text-[#17211C] dark:text-[#EEF2EE]">{c.pwaSection}</h2>
+              <p className="text-xs text-[#5E6E66] dark:text-[#8FA097]">{s.pwaDesc}</p>
+            </div>
           </div>
           <PWAInstallButton compact />
+        </div>
+
+        <div className="py-4 flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <p className="text-sm font-medium text-[#17211C] dark:text-[#EEF2EE]">{c.cacheTitle}</p>
+            <p className="text-xs text-[#5E6E66] dark:text-[#8FA097]">{c.cacheDesc}</p>
+          </div>
+          <button
+            onClick={handleClearPrayerCache}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#CFD8D1] dark:border-[#2C3A33] text-xs font-semibold hover:bg-black/[0.04] dark:hover:bg-white/[0.04] transition-colors shrink-0"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span>{c.clearCacheBtn}</span>
+          </button>
+        </div>
+
+        <div className="pt-4 flex flex-wrap items-center justify-between gap-4">
+          <div className="space-y-1 max-w-lg">
+            <p className="text-sm font-semibold text-[#17211C] dark:text-[#EEF2EE]">{c.aboutSection}</p>
+            <p className="text-xs text-[#5E6E66] dark:text-[#8FA097] leading-relaxed">{c.aboutDesc}</p>
+            <p className="text-[11px] font-mono text-[#5E6E66] dark:text-[#8FA097] inline-flex items-center gap-1.5 pt-0.5">
+              <Mail className="w-3.5 h-3.5" />
+              <span>{SUPPORT_EMAIL}</span>
+            </p>
+          </div>
+          <button
+            onClick={() => {
+              navigator.clipboard?.writeText(SUPPORT_EMAIL);
+              showToast(c.copiedEmail);
+            }}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#E8F1EC] dark:bg-[#173024] text-[#0F5132] dark:text-[#8AD1A8] text-xs font-semibold hover:bg-[#D7E8DE] dark:hover:bg-[#1E402F] transition-colors shrink-0"
+          >
+            <Copy className="w-3.5 h-3.5" />
+            <span>{c.copyEmail}</span>
+          </button>
         </div>
       </section>
     </div>

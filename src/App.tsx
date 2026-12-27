@@ -423,7 +423,7 @@ const AppShell: React.FC = () => {
                 {xp} XP
               </span>
 
-              {/* Switchable Role Account Dropdown (ala Quizizz / Wayground) */}
+              {/* Switchable Multi-Tenant Role Account Dropdown */}
               <div ref={roleMenuRef} className="relative">
                 <button
                   onClick={() => setRoleMenuOpen((o) => !o)}

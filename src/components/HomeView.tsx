@@ -108,7 +108,7 @@ const HERO_COPY: Record<
     spotlightTitle: 'Satu Platform Al-Qur\'an untuk Pribadi hingga Pesantren',
     spotlightSub: 'Belajar terstruktur dari huruf Hijaiyah hingga tadabbur, tahfidz, kelas multi-tenant, dan forum AI Ustadz.',
     spotlightItems: [
-      { title: 'Pre-Test Penempatan', desc: 'Tes cepat ala Duolingo langsung ke jilid sesuai.' },
+      { title: 'Pre-Test Penempatan', desc: 'Tes adaptif cepat langsung menuju jilid yang sesuai.' },
       { title: 'Kelas & Token Santri', desc: 'Guru buka kelas, santri gabung pakai kode 6 karakter.' },
       { title: 'Tahsin & AI Ustadz', desc: 'Koreksi bacaan dan tanya jawab Islami 24 jam.' },
       { title: 'Ibadah & Offline PWA', desc: 'Jadwal sholat, kiblat, doa, dzikir tanpa iklan.' },
@@ -155,7 +155,7 @@ const HERO_COPY: Record<
     spotlightTitle: 'One Qur\'an Ecosystem for Learners & Institutions',
     spotlightSub: 'Structured learning from Hijaiyah foundations to tahfidz, tadabbur, multi-tenant classes, and AI Ustadz Q&A.',
     spotlightItems: [
-      { title: 'Placement Pre-Test', desc: 'Duolingo-style quick test to jump to your level.' },
+      { title: 'Placement Pre-Test', desc: 'Quick adaptive test to jump straight to your level.' },
       { title: 'Classes & Invite Tokens', desc: 'Teachers open rooms with 6-character join tokens.' },
       { title: 'Tahsin & AI Ustadz', desc: 'Recitation guidance and Islamic Q&A forum.' },
       { title: 'Daily Worship & PWA', desc: 'Prayer times, qibla, duas & offline support.' },

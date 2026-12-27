@@ -1,6 +1,6 @@
 export interface CityPreset {
   name: string;
-  country: 'ID' | 'MY' | 'SG' | 'SA';
+  country: string;
   lat: number;
   lng: number;
   timezone: string;
