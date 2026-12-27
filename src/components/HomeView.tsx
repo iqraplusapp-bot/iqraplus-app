@@ -37,6 +37,7 @@ import { getHijriDisplay, getNextPrayer, getNextRamadhanCountdown } from '../lib
 import { TALIM_LESSONS } from '../data/talimLessons';
 import { DOA_LIST } from '../data/worshipData';
 import { STRINGS, type AppLanguage } from '../lib/i18n';
+import { formatAyahMarker } from '../lib/tajwid';
 
 const HERO_SLIDE_IMAGES: { src: string; alt: string }[] = [
   { src: '/src/assets/images/hero_iqraplus_arch_1798388940264.jpg', alt: 'Jadwal Sholat — arsitektur masjid iqra+' },
@@ -843,7 +844,10 @@ export const HomeView: React.FC = () => {
                 <span>QS. {dailyVerse.surahName} : {dailyVerse.ayahNumber}</span>
               </div>
               <p dir="rtl" className="font-arabic text-2xl sm:text-3xl text-right leading-[2.2] text-[#17211C] dark:text-[#EEF2EE]">
-                {dailyVerse.arabic}
+                {dailyVerse.arabic}{' '}
+                <span className="text-[#A67C35] dark:text-[#DFC27D] text-2xl select-none">
+                  {formatAyahMarker(dailyVerse.ayahNumber)}
+                </span>
               </p>
               <p className="text-sm text-[#3F4D46] dark:text-[#B8C7BF] leading-relaxed">
                 &ldquo;{dailyVerse.translation}&rdquo;

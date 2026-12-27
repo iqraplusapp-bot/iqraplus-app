@@ -4,7 +4,7 @@ import { useApp } from '../contexts/AppContext';
 import { SURAHS } from '../data/surahs';
 import { fetchSurahAyahs, fetchSurahTafsir } from '../lib/quranApi';
 import type { AyahData } from '../data/quranOffline';
-import { highlightTajwidWords } from '../lib/tajwid';
+import { formatAyahMarker, highlightTajwidWords } from '../lib/tajwid';
 
 interface AiTafhimInsight {
   coreMessage: string;
@@ -212,7 +212,9 @@ export const TafhimView: React.FC = () => {
                           <span key={idx} className={s.rule === 'normal' ? '' : `tajwid-${s.rule}`}>{s.text} </span>
                         ))
                       : `${a.arabic} `}
-                    <span className="text-[#A67C35] text-xl mx-1">﴿{a.number}﴾</span>
+                    <span className="text-[#A67C35] dark:text-[#DFC27D] text-2xl mx-1 select-none">
+                      {formatAyahMarker(a.number)}
+                    </span>
                   </span>
                 ))}
               </p>
@@ -225,7 +227,7 @@ export const TafhimView: React.FC = () => {
                   <article key={a.number} className="py-6 space-y-4">
                     <div className="flex items-center justify-between gap-3">
                       <span className="font-mono text-xs tabular-nums text-[#5E6E66] dark:text-[#8FA097]">
-                        {surahMeta.number}:{a.number}
+                        {surahMeta.number}:{a.number} <span className="font-arabic text-sm text-[#A67C35] dark:text-[#DFC27D] ms-1">{formatAyahMarker(a.number)}</span>
                       </span>
                       <div className="flex items-center gap-1">
                         <button
@@ -269,7 +271,10 @@ export const TafhimView: React.FC = () => {
                         ? highlightTajwidWords(a.arabic).map((s, idx) => (
                             <span key={idx} className={s.rule === 'normal' ? '' : `tajwid-${s.rule}`}>{s.text} </span>
                           ))
-                        : a.arabic}
+                        : `${a.arabic} `}
+                      <span className="text-[#A67C35] dark:text-[#DFC27D] text-2xl mx-1 select-none">
+                        {formatAyahMarker(a.number)}
+                      </span>
                     </p>
 
                     <div className="space-y-1">

@@ -22,6 +22,18 @@ const FATHATAN = '\u064B';
 const DAMMATAN = '\u064C';
 const KASRATAN = '\u064D';
 
+const ARABIC_INDIC_DIGITS = ['٠', '١', '٢', '٣', '٤', '٥', '٦', '٧', '٨', '٩'];
+
+/** Convert Latin digits to Eastern Arabic-Indic numerals (e.g. 12 -> ١٢). */
+export function toArabicDigits(value: number | string): string {
+  return String(value).replace(/\d/g, (d) => ARABIC_INDIC_DIGITS[Number(d)] ?? d);
+}
+
+/** Format an ayah number with traditional ornate Arabic brackets (e.g. 1 -> ﴿١﴾). */
+export function formatAyahMarker(ayahNumber: number | string): string {
+  return `﴿${toArabicDigits(ayahNumber)}﴾`;
+}
+
 /**
  * Lightweight heuristic tajwid highlighter per Arabic word for visual recitation guidance.
  * Not a substitute for a certified mushaf tajwid, designed as a study aid.

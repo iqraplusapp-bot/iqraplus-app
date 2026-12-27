@@ -3,6 +3,7 @@ import { Trash2, Copy, Pencil } from 'lucide-react';
 import { useApp, type JournalEntryData } from '../contexts/AppContext';
 import { DAILY_TADABBUR_VERSES } from '../data/quranOffline';
 import { SURAHS } from '../data/surahs';
+import { formatAyahMarker } from '../lib/tajwid';
 
 const MOODS: { key: JournalEntryData['mood']; label: string }[] = [
   { key: 'syukur', label: 'Syukur' },
@@ -77,7 +78,12 @@ export const TadabburView: React.FC = () => {
         <p className="text-xs text-white/75">
           Prompt Hari Ini · QS. {daily.surahName} : {daily.ayahNumber}
         </p>
-        <p className="font-arabic text-3xl sm:text-4xl text-right leading-[2.2]">{daily.arabic}</p>
+        <p dir="rtl" className="font-arabic text-3xl sm:text-4xl text-right leading-[2.2]">
+          {daily.arabic}{' '}
+          <span className="text-[#F0D594] text-2xl sm:text-3xl select-none">
+            {formatAyahMarker(daily.ayahNumber)}
+          </span>
+        </p>
         <p className="text-base text-white/95">&ldquo;{daily.translation}&rdquo;</p>
         <p className="text-sm text-white/80 pt-2 border-t border-white/15">{daily.prompt}</p>
       </section>

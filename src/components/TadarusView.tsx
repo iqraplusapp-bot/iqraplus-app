@@ -17,7 +17,7 @@ import { useApp } from '../contexts/AppContext';
 import { SURAHS } from '../data/surahs';
 import { fetchSurahAyahs } from '../lib/quranApi';
 import type { AyahData } from '../data/quranOffline';
-import { highlightTajwidWords, TAJWID_LEGEND } from '../lib/tajwid';
+import { formatAyahMarker, highlightTajwidWords, TAJWID_LEGEND, toArabicDigits } from '../lib/tajwid';
 import {
   alignSpokenChunk,
   normalizeArabic,
@@ -673,7 +673,7 @@ export const TadarusView: React.FC = () => {
               >
                 {ayahs.map((a) => (
                   <option key={a.number} value={a.number}>
-                    Mulai Ayat {a.number}
+                    Mulai Ayat {toArabicDigits(a.number)} ({a.number})
                   </option>
                 ))}
               </select>
@@ -818,8 +818,11 @@ export const TadarusView: React.FC = () => {
                         </span>
                       </button>
                       {isEndOfAyah && (
-                        <span className="inline-flex items-center justify-center w-8 h-8 rounded-full border border-[#C7D3CA] dark:border-[#2C3D34] text-xs font-sans font-semibold text-[#0F5132] dark:text-[#7BC49A] self-center mx-1">
-                          {w.ayahNumber}
+                        <span
+                          aria-label={`Ayat ${w.ayahNumber}`}
+                          className="font-arabic text-[#A67C35] dark:text-[#DFC27D] text-2xl sm:text-3xl self-center mx-1 select-none"
+                        >
+                          {formatAyahMarker(w.ayahNumber)}
                         </span>
                       )}
                     </React.Fragment>
