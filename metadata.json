@@ -1,0 +1,6 @@
+{
+  "name": "iqra+",
+  "description": "Platform PWA belajar Al-Qur'an, tadarus dengan AI tahsin, tahfidz & murojaah, tafhim 30 juz dengan tafsir, tadabbur jurnal harian, serta panduan ibadah lengkap.",
+  "requestFramePermissions": ["microphone", "geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

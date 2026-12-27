@@ -1,0 +1,369 @@
+import express from 'express';
+import path from 'path';
+import fs from 'fs';
+import { fileURLToPath } from 'url';
+import dotenv from 'dotenv';
+import { GoogleGenAI } from '@google/genai';
+
+dotenv.config();
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const app = express();
+const PORT = Number(process.env.PORT || 3000);
+
+app.use(express.json({ limit: '12mb' }));
+
+// Shared Gemini client for text & structured analysis
+const ai = new GoogleGenAI({
+  apiKey: process.env.GEMINI_API_KEY,
+  httpOptions: {
+    headers: { 'User-Agent': 'aistudio-build' },
+  },
+});
+
+// Dedicated v1beta Gemini client for audio transcription & TTS
+const audioAi = new GoogleGenAI({
+  apiKey: process.env.GEMINI_API_KEY,
+  apiVersion: 'v1beta',
+  httpOptions: {
+    headers: { 'User-Agent': 'aistudio-build' },
+  },
+});
+
+function ensureApiKey(res: express.Response): boolean {
+  if (!process.env.GEMINI_API_KEY) {
+    res.status(503).json({
+      error: 'Layanan AI belum dikonfigurasi. Periksa GEMINI_API_KEY pada panel Settings > Secrets.',
+    });
+    return false;
+  }
+  return true;
+}
+
+app.get('/api/health', (_req, res) => {
+  res.json({ status: 'ok', service: 'iqra+' });
+});
+
+// 1. AI Tahsin Analyzer (ala Tilawa)
+app.post('/api/ai/tahsin', async (req, res) => {
+  if (!ensureApiKey(res)) return;
+
+  try {
+    const {
+      audioBase64,
+      mimeType,
+      recitedText,
+      expectedArabic,
+      expectedTransliteration,
+      surahName,
+      ayahNumber,
+      language,
+    } = req.body ?? {};
+
+    if (!expectedArabic || typeof expectedArabic !== 'string') {
+      res.status(400).json({ error: 'Teks ayat rujukan (expectedArabic) wajib dikirim.' });
+      return;
+    }
+
+    let transcription = typeof recitedText === 'string' ? recitedText.trim() : '';
+
+    if (audioBase64 && typeof audioBase64 === 'string') {
+      const safeMime = typeof mimeType === 'string' && mimeType.startsWith('audio/')
+        ? mimeType.split(';')[0]
+        : 'audio/webm';
+
+      const transInteraction = await audioAi.interactions.create({
+        model: 'gemini-3.5-transcribe',
+        input: [
+          {
+            type: 'audio',
+            data: audioBase64,
+            mime_type: safeMime,
+          },
+          {
+            type: 'text',
+            text: 'Transkripsikan bacaan Al-Qur\'an dalam audio ini secara akurat menggunakan huruf Arab berharakat jika terdengar jelas. Keluarkan hanya teks transkripsinya saja tanpa komentar tambahan.',
+          },
+        ],
+        store: false,
+      });
+
+      transcription = (transInteraction.output_text ?? '').trim();
+    }
+
+    if (!transcription) {
+      res.status(400).json({
+        error: 'Tidak ada bacaan yang terdeteksi. Coba rekam ulang di tempat lebih tenang atau ketik bacaan Anda.',
+      });
+      return;
+    }
+
+    const langLabel = language === 'ms' ? 'Bahasa Melayu' : 'Bahasa Indonesia';
+
+    const prompt = [
+      `Kamu adalah guru Tahsin Al-Qur'an yang teliti, ramah, dan objektif.`,
+      `Bandingkan bacaan pengguna dengan ayat rujukan berikut dan berikan evaluasi konstruktif dalam ${langLabel}.`,
+      `Surah: ${surahName ?? 'Tidak diketahui'}, Ayat: ${ayahNumber ?? 1}`,
+      `Ayat Rujukan (Arab): ${expectedArabic}`,
+      expectedTransliteration ? `Transliterasi Rujukan: ${expectedTransliteration}` : '',
+      `Transkripsi Bacaan Pengguna: ${transcription}`,
+      `Catatan: Jika pengguna memakai teks transkripsi otomatis, nilai kesesuaian huruf/kata, indikasi harokat, serta ingatkan hukum tajwid utama (mad, ghunnah, idgham, ikhfa, iqlab, qalqalah) yang relevan pada ayat tersebut. Bersikap jujur dan jangan terlalu memuji jika banyak kata berbeda.`,
+    ].filter(Boolean).join('\n');
+
+    const analysis = await ai.interactions.create({
+      model: 'gemini-helium',
+      input: prompt,
+      system_instruction: `Berikan output JSON valid sesuai skema dalam ${langLabel}.`,
+      store: false,
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: {
+          type: 'object',
+          properties: {
+            overallScore: { type: 'integer', description: 'Skor keseluruhan 0-100' },
+            makhrajScore: { type: 'integer', description: 'Skor makhraj & ketepatan huruf 0-100' },
+            tajwidScore: { type: 'integer', description: 'Skor penerapan tajwid 0-100' },
+            fluencyScore: { type: 'integer', description: 'Skor kelancaran & harokat 0-100' },
+            summary: { type: 'string', description: 'Ringkasan evaluasi singkat 1-2 kalimat' },
+            corrections: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  segment: { type: 'string', description: 'Potongan kata/huruf Arab' },
+                  rule: { type: 'string', description: 'Nama hukum tajwid atau aspek makhraj' },
+                  status: { type: 'string', description: 'baik, perlu_perhatian, atau koreksi' },
+                  tip: { type: 'string', description: 'Saran perbaikan praktis' },
+                },
+                required: ['segment', 'rule', 'status', 'tip'],
+              },
+            },
+            nextDrill: { type: 'string', description: 'Satu latihan singkat untuk diulang pengguna' },
+          },
+          required: ['overallScore', 'makhrajScore', 'tajwidScore', 'fluencyScore', 'summary', 'corrections', 'nextDrill'],
+        },
+      },
+    });
+
+    const raw = (analysis.output_text ?? '').trim();
+    const parsed = JSON.parse(raw);
+
+    res.json({
+      transcription,
+      evaluation: parsed,
+    });
+  } catch (err) {
+    console.error('AI Tahsin Error:', err);
+    const message = err instanceof Error ? err.message : 'Gagal menganalisis bacaan.';
+    res.status(502).json({ error: message });
+  }
+});
+
+// 2. AI Tafhim (Word-by-word root & contextual tafsir insight)
+app.post('/api/ai/tafhim', async (req, res) => {
+  if (!ensureApiKey(res)) return;
+
+  try {
+    const { arabic, translation, surahName, ayahNumber, question, language } = req.body ?? {};
+    if (!arabic || typeof arabic !== 'string') {
+      res.status(400).json({ error: 'Teks ayat wajib dikirim.' });
+      return;
+    }
+
+    const langLabel = language === 'ms' ? 'Bahasa Melayu' : 'Bahasa Indonesia';
+    const userQuestion = typeof question === 'string' && question.trim()
+      ? question.trim().slice(0, 300)
+      : 'Jelaskan kosakata kunci, hikmah utama, dan pengamalan praktis ayat ini.';
+
+    const interaction = await ai.interactions.create({
+      model: 'gemini-helium',
+      input: [
+        `Ayat dari Surah ${surahName ?? ''} ayat ${ayahNumber ?? 1}:`,
+        `Arab: ${arabic}`,
+        translation ? `Terjemahan: ${translation}` : '',
+        `Pertanyaan: ${userQuestion}`,
+      ].filter(Boolean).join('\n'),
+      system_instruction: `Kamu adalah pendamping tadabbur dan tafhim Al-Qur'an yang merujuk pada pemahaman tafsir mu'tabar secara ringkas, sejuk, dan ilmiah dalam ${langLabel}. Jawab dalam JSON valid sesuai skema.`,
+      store: false,
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: {
+          type: 'object',
+          properties: {
+            coreMessage: { type: 'string', description: 'Inti pesan ayat dalam 2-3 kalimat' },
+            vocabulary: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  arabicWord: { type: 'string' },
+                  transliteration: { type: 'string' },
+                  root: { type: 'string' },
+                  meaning: { type: 'string' },
+                },
+                required: ['arabicWord', 'transliteration', 'root', 'meaning'],
+              },
+            },
+            reflectionPrompt: { type: 'string', description: 'Satu pertanyaan renungan tadabbur pribadi' },
+            dailyAction: { type: 'string', description: 'Satu langkah amal sederhana hari ini' },
+          },
+          required: ['coreMessage', 'vocabulary', 'reflectionPrompt', 'dailyAction'],
+        },
+      },
+    });
+
+    const parsed = JSON.parse((interaction.output_text ?? '').trim());
+    res.json(parsed);
+  } catch (err) {
+    console.error('AI Tafhim Error:', err);
+    const message = err instanceof Error ? err.message : 'Gagal memuat penjelasan AI Tafhim.';
+    res.status(502).json({ error: message });
+  }
+});
+
+// 3. AI Arabic Pronunciation TTS (for Ta'lim letters & short phrases)
+app.post('/api/ai/tts', async (req, res) => {
+  if (!ensureApiKey(res)) return;
+
+  try {
+    const { text, style } = req.body ?? {};
+    if (!text || typeof text !== 'string' || text.length > 400) {
+      res.status(400).json({ error: 'Teks tidak valid untuk sintesis suara.' });
+      return;
+    }
+
+    const interaction = await audioAi.interactions.create({
+      model: 'gemini-3.8-flash-lite-tts',
+      input: [
+        {
+          type: 'text',
+          text,
+          annotations: [
+            {
+              type: 'speech_metadata',
+              style: typeof style === 'string' ? style : 'Clear, calm, articulate Arabic pronunciation teacher',
+            },
+          ],
+        },
+      ],
+      response_format: { type: 'audio' },
+      generation_config: {
+        speech_config: [{ language: 'ar-XA', voice: 'Charon' }],
+      },
+      store: false,
+    });
+
+    const audio = interaction.output_audio;
+    if (!audio?.data) {
+      res.status(502).json({ error: 'Tidak ada data audio yang dihasilkan.' });
+      return;
+    }
+
+    res.json({ audioBase64: audio.data, mimeType: 'audio/wav' });
+  } catch (err) {
+    console.error('AI TTS Error:', err);
+    const message = err instanceof Error ? err.message : 'Gagal menghasilkan audio.';
+    res.status(502).json({ error: message });
+  }
+});
+
+// 4. AI Hadith Explanation
+app.post('/api/ai/hadith-explain', async (req, res) => {
+  if (!ensureApiKey(res)) return;
+
+  try {
+    const { hadithText, narrator, topic, language } = req.body ?? {};
+    if (!hadithText || typeof hadithText !== 'string') {
+      res.status(400).json({ error: 'Teks hadits wajib dikirim.' });
+      return;
+    }
+
+    const langLabel = language === 'ms' ? 'Bahasa Melayu' : 'Bahasa Indonesia';
+    const interaction = await ai.interactions.create({
+      model: 'gemini-helium',
+      input: `Jelaskan secara singkat (maksimal 3 kalimat) hikmah dan konteks pengamalan hadits riwayat ${narrator ?? ''} tentang ${topic ?? ''}: "${hadithText}"`,
+      system_instruction: `Berikan penjelasan ringkas, hangat, dan mudah dipahami dalam ${langLabel}.`,
+      store: false,
+    });
+
+    res.json({ explanation: (interaction.output_text ?? '').trim() });
+  } catch (err) {
+    console.error('AI Hadith Explain Error:', err);
+    const message = err instanceof Error ? err.message : 'Gagal memuat penjelasan hadits.';
+    res.status(502).json({ error: message });
+  }
+});
+
+async function startServer() {
+  const isProd = process.env.NODE_ENV === 'production';
+
+  if (!isProd) {
+    if (!process.env.DISABLE_HMR) {
+      process.env.DISABLE_HMR = 'true';
+    }
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: {
+        middlewareMode: true,
+        hmr: false,
+        ws: false,
+      },
+      appType: 'spa',
+    });
+
+    // When HMR is disabled in middleware mode (no WS server attached),
+    // Vite 8's /@vite/client still invokes transport.connect(...) on boot,
+    // causing "WebSocket closed without opened." in the browser console.
+    app.get('/@vite/client', async (_req, res, next) => {
+      try {
+        const result = await vite.transformRequest('/@vite/client');
+        if (!result) {
+          next();
+          return;
+        }
+        const code = result.code
+          .replace(
+            'transport.connect(createHMRHandler(handleMessage));',
+            '/* HMR WebSocket disabled in middleware mode */'
+          )
+          .replace(
+            'else throw new SendBeforeConnectError("send was called before connect");',
+            'else return;'
+          )
+          .replace(
+            'else throw new SendBeforeConnectError("invoke was called before connect");',
+            'else return undefined;'
+          );
+        res.type('application/javascript').send(code);
+      } catch (err) {
+        next(err);
+      }
+    });
+
+    app.use(vite.middlewares);
+  } else {
+    const distPath = path.resolve(__dirname, 'dist');
+    app.use(express.static(distPath));
+    app.get('*', (_req, res) => {
+      const indexFile = path.join(distPath, 'index.html');
+      if (fs.existsSync(indexFile)) {
+        res.sendFile(indexFile);
+      } else {
+        res.status(404).send('Build not found. Run npm run build first.');
+      }
+    });
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`iqra+ server running at http://localhost:${PORT}`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('Failed to start server:', err);
+  process.exit(1);
+});

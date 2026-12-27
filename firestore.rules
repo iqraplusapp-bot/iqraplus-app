@@ -1,0 +1,401 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core Primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+    function incoming() {
+      return request.resource.data;
+    }
+    function existing() {
+      return resource.data;
+    }
+    function isSignedIn() {
+      return request.auth != null;
+    }
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+    function isValidDateKey(val) {
+      return val is string && val.size() == 10 && val.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+    function hasParentUser(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId));
+    }
+
+    // Entity Validators (aligned verbatim with firebase-blueprint.json)
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'xp', 'streakDays', 'hearts', 'language', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'xp', 'streakDays', 'hearts', 'language', 'city', 'cityLat', 'cityLng', 'lastReadSurah', 'lastReadAyah', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == userId && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && (!('email' in data) || (data.email is string && data.email.size() <= 180))
+        && data.xp is int && data.xp >= 0 && data.xp <= 10000000
+        && data.streakDays is int && data.streakDays >= 0 && data.streakDays <= 10000
+        && data.hearts is int && data.hearts >= 0 && data.hearts <= 5
+        && data.language is string && data.language in ['id', 'ms']
+        && (!('city' in data) || (data.city is string && data.city.size() <= 80))
+        && (!('cityLat' in data) || (data.cityLat is number && data.cityLat >= -90 && data.cityLat <= 90))
+        && (!('cityLng' in data) || (data.cityLng is number && data.cityLng >= -180 && data.cityLng <= 180))
+        && (!('lastReadSurah' in data) || (data.lastReadSurah is int && data.lastReadSurah >= 1 && data.lastReadSurah <= 114))
+        && (!('lastReadAyah' in data) || (data.lastReadAyah is int && data.lastReadAyah >= 1 && data.lastReadAyah <= 286))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLeaderboardEntry(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'xp', 'streakDays', 'bestQuizScore', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'xp', 'streakDays', 'bestQuizScore', 'updatedAt'])
+        && data.uid is string && data.uid == userId && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+        && data.xp is int && data.xp >= 0 && data.xp <= 10000000
+        && data.streakDays is int && data.streakDays >= 0 && data.streakDays <= 10000
+        && data.bestQuizScore is int && data.bestQuizScore >= 0 && data.bestQuizScore <= 1000
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTalimProgress(data, userId) {
+      return data.keys().hasAll(['ownerId', 'lessonId', 'volume', 'score', 'completed', 'attempts', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'lessonId', 'volume', 'score', 'completed', 'attempts', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == userId
+        && data.lessonId is string && data.lessonId.size() >= 1 && data.lessonId.size() <= 64 && isValidId(data.lessonId)
+        && data.volume is int && data.volume >= 1 && data.volume <= 6
+        && data.score is int && data.score >= 0 && data.score <= 100
+        && data.completed is bool
+        && data.attempts is int && data.attempts >= 1 && data.attempts <= 10000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTadarusLog(data, userId) {
+      return data.keys().hasAll(['ownerId', 'surahNumber', 'surahName', 'fromAyah', 'toAyah', 'pagesRead', 'juz', 'dateKey', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'surahNumber', 'surahName', 'fromAyah', 'toAyah', 'pagesRead', 'juz', 'note', 'dateKey', 'createdAt'])
+        && data.ownerId is string && data.ownerId == userId
+        && data.surahNumber is int && data.surahNumber >= 1 && data.surahNumber <= 114
+        && data.surahName is string && data.surahName.size() >= 1 && data.surahName.size() <= 80
+        && data.fromAyah is int && data.fromAyah >= 1 && data.fromAyah <= 286
+        && data.toAyah is int && data.toAyah >= data.fromAyah && data.toAyah <= 286
+        && data.pagesRead is number && data.pagesRead > 0 && data.pagesRead <= 604
+        && data.juz is int && data.juz >= 1 && data.juz <= 30
+        && (!('note' in data) || (data.note is string && data.note.size() <= 300))
+        && isValidDateKey(data.dateKey)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidTahsinLog(data, userId) {
+      return data.keys().hasAll(['ownerId', 'surahNumber', 'ayahNumber', 'surahName', 'overallScore', 'summary', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'surahNumber', 'ayahNumber', 'surahName', 'overallScore', 'summary', 'createdAt'])
+        && data.ownerId is string && data.ownerId == userId
+        && data.surahNumber is int && data.surahNumber >= 1 && data.surahNumber <= 114
+        && data.ayahNumber is int && data.ayahNumber >= 1 && data.ayahNumber <= 286
+        && data.surahName is string && data.surahName.size() >= 1 && data.surahName.size() <= 80
+        && data.overallScore is int && data.overallScore >= 0 && data.overallScore <= 100
+        && data.summary is string && data.summary.size() <= 600
+        && data.createdAt is timestamp;
+    }
+
+    function isValidKhatamPlan(data, userId) {
+      return data.keys().hasAll(['ownerId', 'targetDays', 'totalPages', 'completedPages', 'startDate', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'targetDays', 'totalPages', 'completedPages', 'startDate', 'status', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == userId
+        && data.targetDays is int && data.targetDays >= 1 && data.targetDays <= 365
+        && data.totalPages is int && data.totalPages >= 1 && data.totalPages <= 604
+        && data.completedPages is number && data.completedPages >= 0 && data.completedPages <= 604
+        && isValidDateKey(data.startDate)
+        && data.status is string && data.status in ['active', 'completed']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTahfidzItem(data, userId) {
+      return data.keys().hasAll(['ownerId', 'surahNumber', 'surahName', 'ayahNumber', 'stage', 'easeFactor', 'intervalDays', 'reviewCount', 'nextReviewDate', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'surahNumber', 'surahName', 'ayahNumber', 'stage', 'easeFactor', 'intervalDays', 'reviewCount', 'nextReviewDate', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == userId
+        && data.surahNumber is int && data.surahNumber >= 1 && data.surahNumber <= 114
+        && data.surahName is string && data.surahName.size() >= 1 && data.surahName.size() <= 80
+        && data.ayahNumber is int && data.ayahNumber >= 1 && data.ayahNumber <= 286
+        && data.stage is string && data.stage in ['baru', 'proses', 'kuat', 'mutqin']
+        && data.easeFactor is number && data.easeFactor >= 1.3 && data.easeFactor <= 4.0
+        && data.intervalDays is int && data.intervalDays >= 0 && data.intervalDays <= 3650
+        && data.reviewCount is int && data.reviewCount >= 0 && data.reviewCount <= 10000
+        && isValidDateKey(data.nextReviewDate)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBookmark(data, userId) {
+      return data.keys().hasAll(['ownerId', 'surahNumber', 'surahName', 'ayahNumber', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'surahNumber', 'surahName', 'ayahNumber', 'label', 'createdAt'])
+        && data.ownerId is string && data.ownerId == userId
+        && data.surahNumber is int && data.surahNumber >= 1 && data.surahNumber <= 114
+        && data.surahName is string && data.surahName.size() >= 1 && data.surahName.size() <= 80
+        && data.ayahNumber is int && data.ayahNumber >= 1 && data.ayahNumber <= 286
+        && (!('label' in data) || (data.label is string && data.label.size() <= 120))
+        && data.createdAt is timestamp;
+    }
+
+    function isValidJournalEntry(data, userId) {
+      return data.keys().hasAll(['ownerId', 'surahNumber', 'surahName', 'ayahNumber', 'title', 'mood', 'reflection', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'surahNumber', 'surahName', 'ayahNumber', 'title', 'mood', 'reflection', 'actionStep', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == userId
+        && data.surahNumber is int && data.surahNumber >= 1 && data.surahNumber <= 114
+        && data.surahName is string && data.surahName.size() >= 1 && data.surahName.size() <= 80
+        && data.ayahNumber is int && data.ayahNumber >= 1 && data.ayahNumber <= 286
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
+        && data.mood is string && data.mood in ['syukur', 'tenang', 'muhasabah', 'harapan', 'sabar']
+        && data.reflection is string && data.reflection.size() >= 1 && data.reflection.size() <= 2000
+        && (!('actionStep' in data) || (data.actionStep is string && data.actionStep.size() <= 500))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTasbihLog(data, userId) {
+      return data.keys().hasAll(['ownerId', 'phrase', 'count', 'target', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'phrase', 'count', 'target', 'createdAt'])
+        && data.ownerId is string && data.ownerId == userId
+        && data.phrase is string && data.phrase.size() >= 1 && data.phrase.size() <= 120
+        && data.count is int && data.count >= 1 && data.count <= 100000
+        && data.target is int && data.target >= 1 && data.target <= 100000
+        && data.createdAt is timestamp;
+    }
+
+    function isValidQuizScore(data, userId) {
+      return data.keys().hasAll(['ownerId', 'narratorFilter', 'score', 'totalQuestions', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'narratorFilter', 'score', 'totalQuestions', 'createdAt'])
+        && data.ownerId is string && data.ownerId == userId
+        && data.narratorFilter is string && data.narratorFilter.size() >= 1 && data.narratorFilter.size() <= 60
+        && data.score is int && data.score >= 0 && data.score <= 1000
+        && data.totalQuestions is int && data.totalQuestions >= 1 && data.totalQuestions <= 100
+        && data.createdAt is timestamp;
+    }
+
+    function isValidQadhaLog(data, userId) {
+      return data.keys().hasAll(['ownerId', 'dateKey', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'dateKey', 'status', 'note', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == userId
+        && isValidDateKey(data.dateKey)
+        && data.status is string && data.status in ['scheduled', 'completed']
+        && (!('note' in data) || (data.note is string && data.note.size() <= 200))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidChecklistState(data, userId) {
+      return data.keys().hasAll(['ownerId', 'checklistId', 'checkedIds', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'checklistId', 'checkedIds', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == userId
+        && data.checklistId is string && data.checklistId.size() >= 1 && data.checklistId.size() <= 64 && isValidId(data.checklistId)
+        && data.checkedIds is list && data.checkedIds.size() <= 40
+        && (data.checkedIds.size() == 0 || data.checkedIds[0] is string)
+        && data.updatedAt is timestamp;
+    }
+
+    // Public non-PII Leaderboard
+    match /leaderboard/{userId} {
+      allow get: if isSignedIn() && isValidId(userId);
+      allow list: if isSignedIn() && resource.data.xp is int;
+      allow create: if isVerified() && isValidId(userId) && isOwner(userId)
+        && isValidLeaderboardEntry(incoming(), userId)
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(userId) && isOwner(userId)
+        && isValidLeaderboardEntry(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'xp', 'streakDays', 'bestQuizScore', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(userId);
+    }
+
+    // Private User Root Profile (contains email PII -> owner-only)
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow create: if isVerified() && isValidId(userId) && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(userId) && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'xp', 'streakDays', 'hearts', 'language', 'city', 'cityLat', 'cityLng', 'lastReadSurah', 'lastReadAyah', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      // Subcollection: Ta'lim Progress
+      match /talimProgress/{lessonId} {
+        allow get: if isOwner(userId) && isValidId(lessonId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerified() && isValidId(lessonId) && isOwner(userId)
+          && isValidTalimProgress(incoming(), userId)
+          && hasParentUser(userId)
+          && incoming().lessonId == lessonId
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerified() && isValidId(lessonId) && isOwner(userId)
+          && isValidTalimProgress(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().lessonId == existing().lessonId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['score', 'completed', 'attempts', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(lessonId);
+      }
+
+      // Subcollection: Tadarus Logs
+      match /tadarusLogs/{logId} {
+        allow get: if isOwner(userId) && isValidId(logId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerified() && isValidId(logId) && isOwner(userId)
+          && isValidTadarusLog(incoming(), userId)
+          && hasParentUser(userId)
+          && incoming().createdAt == request.time;
+        allow delete: if isOwner(userId) && isValidId(logId);
+      }
+
+      // Subcollection: AI Tahsin Logs
+      match /tahsinLogs/{logId} {
+        allow get: if isOwner(userId) && isValidId(logId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerified() && isValidId(logId) && isOwner(userId)
+          && isValidTahsinLog(incoming(), userId)
+          && hasParentUser(userId)
+          && incoming().createdAt == request.time;
+        allow delete: if isOwner(userId) && isValidId(logId);
+      }
+
+      // Subcollection: Khatam Plans (with terminal state lock)
+      match /khatamPlans/{planId} {
+        allow get: if isOwner(userId) && isValidId(planId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerified() && isValidId(planId) && isOwner(userId)
+          && isValidKhatamPlan(incoming(), userId)
+          && hasParentUser(userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerified() && isValidId(planId) && isOwner(userId)
+          && isValidKhatamPlan(incoming(), userId)
+          && existing().status != 'completed'
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['targetDays', 'completedPages', 'startDate', 'status', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(planId);
+      }
+
+      // Subcollection: Tahfidz Spaced-Repetition Items
+      match /tahfidzItems/{itemId} {
+        allow get: if isOwner(userId) && isValidId(itemId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerified() && isValidId(itemId) && isOwner(userId)
+          && isValidTahfidzItem(incoming(), userId)
+          && hasParentUser(userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerified() && isValidId(itemId) && isOwner(userId)
+          && isValidTahfidzItem(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['stage', 'easeFactor', 'intervalDays', 'reviewCount', 'nextReviewDate', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(itemId);
+      }
+
+      // Subcollection: Bookmarks
+      match /bookmarks/{bookmarkId} {
+        allow get: if isOwner(userId) && isValidId(bookmarkId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerified() && isValidId(bookmarkId) && isOwner(userId)
+          && isValidBookmark(incoming(), userId)
+          && hasParentUser(userId)
+          && incoming().createdAt == request.time;
+        allow delete: if isOwner(userId) && isValidId(bookmarkId);
+      }
+
+      // Subcollection: Tadabbur Journals
+      match /journals/{journalId} {
+        allow get: if isOwner(userId) && isValidId(journalId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerified() && isValidId(journalId) && isOwner(userId)
+          && isValidJournalEntry(incoming(), userId)
+          && hasParentUser(userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerified() && isValidId(journalId) && isOwner(userId)
+          && isValidJournalEntry(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['surahNumber', 'surahName', 'ayahNumber', 'title', 'mood', 'reflection', 'actionStep', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(journalId);
+      }
+
+      // Subcollection: Digital Tasbih Logs
+      match /tasbihLogs/{logId} {
+        allow get: if isOwner(userId) && isValidId(logId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerified() && isValidId(logId) && isOwner(userId)
+          && isValidTasbihLog(incoming(), userId)
+          && hasParentUser(userId)
+          && incoming().createdAt == request.time;
+        allow delete: if isOwner(userId) && isValidId(logId);
+      }
+
+      // Subcollection: Kuis Hadits Scores
+      match /quizScores/{scoreId} {
+        allow get: if isOwner(userId) && isValidId(scoreId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerified() && isValidId(scoreId) && isOwner(userId)
+          && isValidQuizScore(incoming(), userId)
+          && hasParentUser(userId)
+          && incoming().createdAt == request.time;
+        allow delete: if isOwner(userId) && isValidId(scoreId);
+      }
+
+      // Subcollection: Qadha Fasting Logs
+      match /qadhaLogs/{logId} {
+        allow get: if isOwner(userId) && isValidId(logId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerified() && isValidId(logId) && isOwner(userId)
+          && isValidQadhaLog(incoming(), userId)
+          && hasParentUser(userId)
+          && incoming().dateKey == logId
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerified() && isValidId(logId) && isOwner(userId)
+          && isValidQadhaLog(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().dateKey == existing().dateKey
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'note', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(logId);
+      }
+
+      // Subcollection: Checklists (Umroh & Dzikir)
+      match /checklists/{checklistId} {
+        allow get: if isOwner(userId) && isValidId(checklistId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerified() && isValidId(checklistId) && isOwner(userId)
+          && isValidChecklistState(incoming(), userId)
+          && hasParentUser(userId)
+          && incoming().checklistId == checklistId
+          && incoming().updatedAt == request.time;
+        allow update: if isVerified() && isValidId(checklistId) && isOwner(userId)
+          && isValidChecklistState(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().checklistId == existing().checklistId
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['checkedIds', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(checklistId);
+      }
+    }
+  }
+}

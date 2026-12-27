@@ -1,0 +1,1206 @@
+import React, { createContext, useContext, useEffect, useState, useCallback, type ReactNode } from 'react';
+import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import {
+  collection,
+  doc,
+  limit,
+  onSnapshot,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  deleteDoc,
+  orderBy,
+  getDoc,
+  where,
+} from 'firebase/firestore';
+import {
+  auth,
+  db,
+  googleProvider,
+  handleFirestoreError,
+  OperationType,
+  testFirestoreConnection,
+} from '../lib/firebase';
+import { CITIES, fetchPrayerTimes, type CityPreset, type PrayerSchedule } from '../lib/prayerTimes';
+
+export type AppView =
+  | 'home'
+  | 'talim'
+  | 'tadarus'
+  | 'tahfidz'
+  | 'tafhim'
+  | 'tadabbur'
+  | 'ibadah'
+  | 'settings';
+
+export type IbadahTool =
+  | 'jadwal'
+  | 'kiblat'
+  | 'sholat'
+  | 'doa'
+  | 'dzikir'
+  | 'hadits'
+  | 'ramadhan'
+  | 'umroh'
+  | 'jenazah';
+
+export interface TalimProgressItem {
+  lessonId: string;
+  volume: number;
+  score: number;
+  completed: boolean;
+  attempts: number;
+}
+
+export interface TadarusLogItem {
+  id: string;
+  surahNumber: number;
+  surahName: string;
+  fromAyah: number;
+  toAyah: number;
+  pagesRead: number;
+  juz: number;
+  note?: string;
+  dateKey: string;
+}
+
+export interface TahsinLogItem {
+  id: string;
+  surahNumber: number;
+  ayahNumber: number;
+  surahName: string;
+  overallScore: number;
+  summary: string;
+}
+
+export interface KhatamPlanItem {
+  id: string;
+  targetDays: number;
+  totalPages: number;
+  completedPages: number;
+  startDate: string;
+  status: 'active' | 'completed';
+}
+
+export interface TahfidzItemData {
+  id: string;
+  surahNumber: number;
+  surahName: string;
+  ayahNumber: number;
+  stage: 'baru' | 'proses' | 'kuat' | 'mutqin';
+  easeFactor: number;
+  intervalDays: number;
+  reviewCount: number;
+  nextReviewDate: string;
+}
+
+export interface BookmarkData {
+  id: string;
+  surahNumber: number;
+  surahName: string;
+  ayahNumber: number;
+  label?: string;
+}
+
+export interface JournalEntryData {
+  id: string;
+  surahNumber: number;
+  surahName: string;
+  ayahNumber: number;
+  title: string;
+  mood: 'syukur' | 'tenang' | 'muhasabah' | 'harapan' | 'sabar';
+  reflection: string;
+  actionStep?: string;
+  dateDisplay?: string;
+}
+
+export interface QadhaLogData {
+  dateKey: string;
+  status: 'scheduled' | 'completed';
+  note?: string;
+}
+
+export interface LeaderboardRow {
+  uid: string;
+  displayName: string;
+  xp: number;
+  streakDays: number;
+  bestQuizScore: number;
+}
+
+interface AppContextValue {
+  view: AppView;
+  setView: (v: AppView) => void;
+  ibadahTool: IbadahTool;
+  setIbadahTool: (t: IbadahTool) => void;
+  activeSurah: number;
+  setActiveSurah: (n: number) => void;
+  darkMode: boolean;
+  toggleDarkMode: () => void;
+  language: 'id' | 'ms';
+  setLanguage: (lang: 'id' | 'ms') => void;
+  city: CityPreset;
+  setCity: (c: CityPreset) => void;
+  prayerSchedule: PrayerSchedule | null;
+  authReady: boolean;
+  user: User | null;
+  signInWithGoogle: () => Promise<void>;
+  signOutUser: () => Promise<void>;
+  xp: number;
+  streakDays: number;
+  hearts: number;
+  lastReadSurah: number;
+  lastReadAyah: number;
+  addXp: (amount: number) => Promise<void>;
+  loseHeart: () => void;
+  refillHearts: () => void;
+  saveLastRead: (surah: number, ayah: number) => Promise<void>;
+  talimProgress: Record<string, TalimProgressItem>;
+  saveTalimProgress: (item: TalimProgressItem) => Promise<void>;
+  tadarusLogs: TadarusLogItem[];
+  addTadarusLog: (log: Omit<TadarusLogItem, 'id'>) => Promise<void>;
+  tahsinLogs: TahsinLogItem[];
+  addTahsinLog: (log: Omit<TahsinLogItem, 'id'>) => Promise<void>;
+  khatamPlan: KhatamPlanItem | null;
+  saveKhatamPlan: (targetDays: number) => Promise<void>;
+  tahfidzItems: TahfidzItemData[];
+  addTahfidzItem: (surahNumber: number, surahName: string, ayahNumber: number) => Promise<void>;
+  reviewTahfidzItem: (itemId: string, quality: 'ulang' | 'lumayan' | 'lancar') => Promise<void>;
+  bookmarks: BookmarkData[];
+  toggleBookmark: (surahNumber: number, surahName: string, ayahNumber: number) => Promise<void>;
+  journals: JournalEntryData[];
+  saveJournal: (entry: Omit<JournalEntryData, 'id'>, existingId?: string) => Promise<void>;
+  deleteJournal: (id: string) => Promise<void>;
+  qadhaLogs: Record<string, QadhaLogData>;
+  saveQadhaLog: (dateKey: string, status: 'scheduled' | 'completed', note?: string) => Promise<void>;
+  deleteQadhaLog: (dateKey: string) => Promise<void>;
+  umrohChecked: string[];
+  toggleUmrohCheck: (id: string) => Promise<void>;
+  saveTasbihLog: (phrase: string, count: number, target: number) => Promise<void>;
+  saveQuizScore: (narratorFilter: string, score: number, totalQuestions: number) => Promise<void>;
+  leaderboard: LeaderboardRow[];
+  toast: string | null;
+  showToast: (msg: string) => void;
+}
+
+const AppContext = createContext<AppContextValue | null>(null);
+
+const LOCAL_KEY = 'iqraplus_local_state_v1';
+
+function todayKey(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function addDaysKey(days: number): string {
+  const d = new Date();
+  d.setDate(d.getDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
+function sanitizeId(raw: string): string {
+  return raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64) || 'item';
+}
+
+function readLocal() {
+  try {
+    const raw = localStorage.getItem(LOCAL_KEY);
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
+}
+
+export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
+  const [localCache] = useState<Record<string, unknown>>(() => readLocal());
+
+  const [view, setView] = useState<AppView>('home');
+  const [ibadahTool, setIbadahTool] = useState<IbadahTool>('jadwal');
+  const [activeSurah, setActiveSurah] = useState<number>(1);
+  const [darkMode, setDarkMode] = useState<boolean>(() => localStorage.getItem('iqraplus_theme') === 'dark');
+  const [language, setLanguageState] = useState<'id' | 'ms'>(() => (localStorage.getItem('iqraplus_lang') === 'ms' ? 'ms' : 'id'));
+  const [city, setCityState] = useState<CityPreset>(() => {
+    const saved = localStorage.getItem('iqraplus_city');
+    return CITIES.find((c) => c.name === saved) ?? CITIES[0];
+  });
+  const [prayerSchedule, setPrayerSchedule] = useState<PrayerSchedule | null>(null);
+
+  const [authReady, setAuthReady] = useState(false);
+  const [user, setUser] = useState<User | null>(null);
+
+  const [xp, setXp] = useState<number>(() => Number(localCache.xp ?? 40));
+  const [streakDays, setStreakDays] = useState<number>(() => Number(localCache.streakDays ?? 1));
+  const [hearts, setHearts] = useState<number>(() => Number(localCache.hearts ?? 5));
+  const [lastReadSurah, setLastReadSurah] = useState<number>(() => Number(localCache.lastReadSurah ?? 1));
+  const [lastReadAyah, setLastReadAyah] = useState<number>(() => Number(localCache.lastReadAyah ?? 1));
+
+  const [talimProgress, setTalimProgress] = useState<Record<string, TalimProgressItem>>(
+    () => (localCache.talimProgress as Record<string, TalimProgressItem>) ?? {}
+  );
+  const [tadarusLogs, setTadarusLogs] = useState<TadarusLogItem[]>(
+    () => (localCache.tadarusLogs as TadarusLogItem[]) ?? []
+  );
+  const [tahsinLogs, setTahsinLogs] = useState<TahsinLogItem[]>(
+    () => (localCache.tahsinLogs as TahsinLogItem[]) ?? []
+  );
+  const [khatamPlan, setKhatamPlan] = useState<KhatamPlanItem | null>(
+    () => (localCache.khatamPlan as KhatamPlanItem | null) ?? null
+  );
+  const [tahfidzItems, setTahfidzItems] = useState<TahfidzItemData[]>(
+    () => (localCache.tahfidzItems as TahfidzItemData[]) ?? []
+  );
+  const [bookmarks, setBookmarks] = useState<BookmarkData[]>(
+    () => (localCache.bookmarks as BookmarkData[]) ?? []
+  );
+  const [journals, setJournals] = useState<JournalEntryData[]>(
+    () => (localCache.journals as JournalEntryData[]) ?? []
+  );
+  const [qadhaLogs, setQadhaLogs] = useState<Record<string, QadhaLogData>>(
+    () => (localCache.qadhaLogs as Record<string, QadhaLogData>) ?? {}
+  );
+  const [umrohChecked, setUmrohChecked] = useState<string[]>(
+    () => (localCache.umrohChecked as string[]) ?? []
+  );
+  const [leaderboard, setLeaderboard] = useState<LeaderboardRow[]>([]);
+  const [bestQuizScore, setBestQuizScore] = useState<number>(() => Number(localCache.bestQuizScore ?? 0));
+  const [toast, setToast] = useState<string | null>(null);
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    window.setTimeout(() => {
+      setToast((curr) => (curr === msg ? null : curr));
+    }, 3200);
+  }, []);
+
+  // Persist guest/offline fallback copy
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        LOCAL_KEY,
+        JSON.stringify({
+          xp,
+          streakDays,
+          hearts,
+          lastReadSurah,
+          lastReadAyah,
+          talimProgress,
+          tadarusLogs,
+          tahsinLogs,
+          khatamPlan,
+          tahfidzItems,
+          bookmarks,
+          journals,
+          qadhaLogs,
+          umrohChecked,
+          bestQuizScore,
+        })
+      );
+    } catch {
+      // ignore storage errors
+    }
+  }, [xp, streakDays, hearts, lastReadSurah, lastReadAyah, talimProgress, tadarusLogs, tahsinLogs, khatamPlan, tahfidzItems, bookmarks, journals, qadhaLogs, umrohChecked, bestQuizScore]);
+
+  // Sync dark mode class on <html>
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', darkMode);
+    localStorage.setItem('iqraplus_theme', darkMode ? 'dark' : 'light');
+  }, [darkMode]);
+
+  // Fetch prayer times when city changes
+  useEffect(() => {
+    let active = true;
+    fetchPrayerTimes(city.lat, city.lng, city.method).then((res) => {
+      if (active) setPrayerSchedule(res);
+    });
+    return () => {
+      active = false;
+    };
+  }, [city]);
+
+  // Startup Firestore connection check & Auth listener
+  useEffect(() => {
+    testFirestoreConnection();
+    const unsub = onAuthStateChanged(auth, async (u) => {
+      setUser(u);
+      setAuthReady(true);
+      if (u && u.emailVerified) {
+        try {
+          const userRef = doc(db, 'users', u.uid);
+          const snap = await getDoc(userRef);
+          if (!snap.exists()) {
+            await setDoc(userRef, {
+              uid: u.uid,
+              displayName: (u.displayName || 'Pembelajar iqra+').slice(0, 100),
+              ...(u.email ? { email: u.email.slice(0, 180) } : {}),
+              xp: 40,
+              streakDays: 1,
+              hearts: 5,
+              language: 'id',
+              city: city.name,
+              cityLat: city.lat,
+              cityLng: city.lng,
+              lastReadSurah: 1,
+              lastReadAyah: 1,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+        } catch (err) {
+          console.warn('Inisialisasi profil Firestore tertunda:', err);
+        }
+      }
+    });
+    return unsub;
+  }, [city.lat, city.lng, city.name]);
+
+  // Real-time Firestore listeners (strictly gated on authReady && uid)
+  const uid = user?.uid;
+  useEffect(() => {
+    if (!authReady || !uid) return;
+
+    const unsubs: (() => void)[] = [];
+
+    unsubs.push(
+      onSnapshot(
+        doc(db, 'users', uid),
+        (snap) => {
+          if (!snap.exists()) return;
+          const d = snap.data();
+          if (typeof d.xp === 'number') setXp(d.xp);
+          if (typeof d.streakDays === 'number') setStreakDays(d.streakDays);
+          if (typeof d.hearts === 'number') setHearts(d.hearts);
+          if (typeof d.lastReadSurah === 'number') setLastReadSurah(d.lastReadSurah);
+          if (typeof d.lastReadAyah === 'number') setLastReadAyah(d.lastReadAyah);
+          if (d.language === 'id' || d.language === 'ms') setLanguageState(d.language);
+        },
+        (err) => handleFirestoreError(err, OperationType.GET, `users/${uid}`)
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'users', uid, 'talimProgress'), where('ownerId', '==', uid), limit(60)),
+        (snap) => {
+          const map: Record<string, TalimProgressItem> = {};
+          snap.forEach((docSnap) => {
+            const d = docSnap.data();
+            map[d.lessonId] = {
+              lessonId: d.lessonId,
+              volume: d.volume,
+              score: d.score,
+              completed: Boolean(d.completed),
+              attempts: d.attempts ?? 1,
+            };
+          });
+          setTalimProgress(map);
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, `users/${uid}/talimProgress`)
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'users', uid, 'tadarusLogs'), where('ownerId', '==', uid), limit(50)),
+        (snap) => {
+          const list: TadarusLogItem[] = [];
+          snap.forEach((docSnap) => {
+            const d = docSnap.data();
+            list.push({
+              id: docSnap.id,
+              surahNumber: d.surahNumber,
+              surahName: d.surahName,
+              fromAyah: d.fromAyah,
+              toAyah: d.toAyah,
+              pagesRead: d.pagesRead,
+              juz: d.juz,
+              note: d.note,
+              dateKey: d.dateKey,
+            });
+          });
+          list.sort((a, b) => b.dateKey.localeCompare(a.dateKey));
+          setTadarusLogs(list);
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, `users/${uid}/tadarusLogs`)
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'users', uid, 'tahsinLogs'), where('ownerId', '==', uid), limit(30)),
+        (snap) => {
+          const list: TahsinLogItem[] = [];
+          snap.forEach((docSnap) => {
+            const d = docSnap.data();
+            list.push({
+              id: docSnap.id,
+              surahNumber: d.surahNumber,
+              ayahNumber: d.ayahNumber,
+              surahName: d.surahName,
+              overallScore: d.overallScore,
+              summary: d.summary,
+            });
+          });
+          setTahsinLogs(list);
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, `users/${uid}/tahsinLogs`)
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'users', uid, 'khatamPlans'), where('ownerId', '==', uid), limit(5)),
+        (snap) => {
+          const activeDoc = snap.docs[0];
+          if (activeDoc) {
+            const d = activeDoc.data();
+            setKhatamPlan({
+              id: activeDoc.id,
+              targetDays: d.targetDays,
+              totalPages: d.totalPages,
+              completedPages: d.completedPages,
+              startDate: d.startDate,
+              status: d.status,
+            });
+          }
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, `users/${uid}/khatamPlans`)
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'users', uid, 'tahfidzItems'), where('ownerId', '==', uid), limit(80)),
+        (snap) => {
+          const list: TahfidzItemData[] = [];
+          snap.forEach((docSnap) => {
+            const d = docSnap.data();
+            list.push({
+              id: docSnap.id,
+              surahNumber: d.surahNumber,
+              surahName: d.surahName,
+              ayahNumber: d.ayahNumber,
+              stage: d.stage,
+              easeFactor: d.easeFactor,
+              intervalDays: d.intervalDays,
+              reviewCount: d.reviewCount,
+              nextReviewDate: d.nextReviewDate,
+            });
+          });
+          setTahfidzItems(list);
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, `users/${uid}/tahfidzItems`)
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'users', uid, 'bookmarks'), where('ownerId', '==', uid), limit(80)),
+        (snap) => {
+          const list: BookmarkData[] = [];
+          snap.forEach((docSnap) => {
+            const d = docSnap.data();
+            list.push({
+              id: docSnap.id,
+              surahNumber: d.surahNumber,
+              surahName: d.surahName,
+              ayahNumber: d.ayahNumber,
+              label: d.label,
+            });
+          });
+          setBookmarks(list);
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, `users/${uid}/bookmarks`)
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'users', uid, 'journals'), where('ownerId', '==', uid), limit(80)),
+        (snap) => {
+          const list: JournalEntryData[] = [];
+          snap.forEach((docSnap) => {
+            const d = docSnap.data();
+            list.push({
+              id: docSnap.id,
+              surahNumber: d.surahNumber,
+              surahName: d.surahName,
+              ayahNumber: d.ayahNumber,
+              title: d.title,
+              mood: d.mood,
+              reflection: d.reflection,
+              actionStep: d.actionStep,
+              dateDisplay: d.createdAt?.toDate
+                ? d.createdAt.toDate().toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric' })
+                : undefined,
+            });
+          });
+          setJournals(list);
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, `users/${uid}/journals`)
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'users', uid, 'qadhaLogs'), where('ownerId', '==', uid), limit(120)),
+        (snap) => {
+          const map: Record<string, QadhaLogData> = {};
+          snap.forEach((docSnap) => {
+            const d = docSnap.data();
+            map[d.dateKey] = {
+              dateKey: d.dateKey,
+              status: d.status,
+              note: d.note,
+            };
+          });
+          setQadhaLogs(map);
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, `users/${uid}/qadhaLogs`)
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        doc(db, 'users', uid, 'checklists', 'umroh'),
+        (snap) => {
+          if (snap.exists()) {
+            const ids = snap.data().checkedIds;
+            if (Array.isArray(ids)) setUmrohChecked(ids);
+          }
+        },
+        (err) => handleFirestoreError(err, OperationType.GET, `users/${uid}/checklists/umroh`)
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'leaderboard'), where('xp', '>=', 0), orderBy('xp', 'desc'), limit(10)),
+        (snap) => {
+          const list: LeaderboardRow[] = [];
+          snap.forEach((docSnap) => {
+            const d = docSnap.data();
+            list.push({
+              uid: d.uid,
+              displayName: d.displayName,
+              xp: d.xp,
+              streakDays: d.streakDays,
+              bestQuizScore: d.bestQuizScore,
+            });
+          });
+          setLeaderboard(list);
+        },
+        () => {
+          // Graceful ignore if leaderboard index isn't ready yet
+        }
+      )
+    );
+
+    return () => {
+      unsubs.forEach((u) => u());
+    };
+  }, [authReady, uid]);
+
+  const signInWithGoogle = async () => {
+    try {
+      await signInWithPopup(auth, googleProvider);
+      showToast('Berhasil masuk. Data disinkronkan ke Firestore.');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Gagal masuk dengan Google.';
+      showToast(msg);
+    }
+  };
+
+  const signOutUser = async () => {
+    await signOut(auth);
+    showToast('Anda telah keluar.');
+  };
+
+  const toggleDarkMode = () => setDarkMode((prev) => !prev);
+
+  const setLanguage = (lang: 'id' | 'ms') => {
+    setLanguageState(lang);
+    localStorage.setItem('iqraplus_lang', lang);
+    if (user?.emailVerified) {
+      updateDoc(doc(db, 'users', user.uid), { language: lang, updatedAt: serverTimestamp() }).catch(() => {});
+    }
+  };
+
+  const setCity = (c: CityPreset) => {
+    setCityState(c);
+    localStorage.setItem('iqraplus_city', c.name);
+    if (user?.emailVerified) {
+      updateDoc(doc(db, 'users', user.uid), {
+        city: c.name,
+        cityLat: c.lat,
+        cityLng: c.lng,
+        updatedAt: serverTimestamp(),
+      }).catch(() => {});
+    }
+  };
+
+  const syncLeaderboard = async (nextXp: number, nextBestQuiz = bestQuizScore) => {
+    if (!user?.emailVerified) return;
+    try {
+      const ref = doc(db, 'leaderboard', user.uid);
+      const snap = await getDoc(ref);
+      const payload = {
+        uid: user.uid,
+        displayName: (user.displayName || 'Pembelajar').slice(0, 80),
+        xp: Math.min(10000000, Math.max(0, Math.round(nextXp))),
+        streakDays,
+        bestQuizScore: Math.min(1000, Math.max(0, Math.round(nextBestQuiz))),
+        updatedAt: serverTimestamp(),
+      };
+      if (snap.exists()) {
+        await updateDoc(ref, {
+          displayName: payload.displayName,
+          xp: payload.xp,
+          streakDays: payload.streakDays,
+          bestQuizScore: payload.bestQuizScore,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await setDoc(ref, payload);
+      }
+    } catch {
+      // non-blocking
+    }
+  };
+
+  const addXp = async (amount: number) => {
+    const nextXp = xp + amount;
+    setXp(nextXp);
+    if (user?.emailVerified) {
+      try {
+        await updateDoc(doc(db, 'users', user.uid), { xp: nextXp, updatedAt: serverTimestamp() });
+        await syncLeaderboard(nextXp);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `users/${user.uid}`);
+      }
+    }
+  };
+
+  const loseHeart = () => {
+    setHearts((prev) => Math.max(0, prev - 1));
+  };
+
+  const refillHearts = () => {
+    setHearts(5);
+    if (user?.emailVerified) {
+      updateDoc(doc(db, 'users', user.uid), { hearts: 5, updatedAt: serverTimestamp() }).catch(() => {});
+    }
+  };
+
+  const saveLastRead = async (surah: number, ayah: number) => {
+    setLastReadSurah(surah);
+    setLastReadAyah(ayah);
+    if (user?.emailVerified) {
+      try {
+        await updateDoc(doc(db, 'users', user.uid), {
+          lastReadSurah: surah,
+          lastReadAyah: ayah,
+          updatedAt: serverTimestamp(),
+        });
+      } catch {
+        // non-blocking
+      }
+    }
+  };
+
+  const saveTalimProgress = async (item: TalimProgressItem) => {
+    const prev = talimProgress[item.lessonId];
+    const merged: TalimProgressItem = {
+      ...item,
+      attempts: (prev?.attempts ?? 0) + 1,
+      score: Math.max(prev?.score ?? 0, item.score),
+      completed: prev?.completed || item.completed,
+    };
+    setTalimProgress((curr) => ({ ...curr, [item.lessonId]: merged }));
+    if (user?.emailVerified) {
+      const id = sanitizeId(item.lessonId);
+      const ref = doc(db, 'users', user.uid, 'talimProgress', id);
+      try {
+        const snap = await getDoc(ref);
+        if (snap.exists()) {
+          await updateDoc(ref, {
+            score: merged.score,
+            completed: merged.completed,
+            attempts: merged.attempts,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          await setDoc(ref, {
+            ownerId: user.uid,
+            lessonId: id,
+            volume: item.volume,
+            score: merged.score,
+            completed: merged.completed,
+            attempts: merged.attempts,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, `users/${user.uid}/talimProgress/${id}`);
+      }
+    }
+  };
+
+  const addTadarusLog = async (log: Omit<TadarusLogItem, 'id'>) => {
+    const id = `td_${Date.now()}`;
+    const newLog: TadarusLogItem = { ...log, id };
+    setTadarusLogs((prev) => [newLog, ...prev]);
+
+    const nextPages = khatamPlan ? Math.min(khatamPlan.totalPages, khatamPlan.completedPages + log.pagesRead) : log.pagesRead;
+    if (khatamPlan && khatamPlan.status === 'active') {
+      const nextStatus: 'active' | 'completed' = nextPages >= khatamPlan.totalPages ? 'completed' : 'active';
+      setKhatamPlan({ ...khatamPlan, completedPages: nextPages, status: nextStatus });
+    }
+
+    if (user?.emailVerified) {
+      try {
+        await setDoc(doc(db, 'users', user.uid, 'tadarusLogs', id), {
+          ownerId: user.uid,
+          surahNumber: log.surahNumber,
+          surahName: log.surahName.slice(0, 80),
+          fromAyah: log.fromAyah,
+          toAyah: log.toAyah,
+          pagesRead: log.pagesRead,
+          juz: log.juz,
+          ...(log.note ? { note: log.note.slice(0, 300) } : {}),
+          dateKey: log.dateKey,
+          createdAt: serverTimestamp(),
+        });
+        if (khatamPlan && khatamPlan.status === 'active') {
+          await updateDoc(doc(db, 'users', user.uid, 'khatamPlans', khatamPlan.id), {
+            completedPages: nextPages,
+            status: nextPages >= khatamPlan.totalPages ? 'completed' : 'active',
+            updatedAt: serverTimestamp(),
+          });
+        }
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `users/${user.uid}/tadarusLogs/${id}`);
+      }
+    }
+    showToast('Setoran tadarus berhasil dicatat.');
+  };
+
+  const addTahsinLog = async (log: Omit<TahsinLogItem, 'id'>) => {
+    const id = `ts_${Date.now()}`;
+    setTahsinLogs((prev) => [{ ...log, id }, ...prev].slice(0, 30));
+    if (user?.emailVerified) {
+      try {
+        await setDoc(doc(db, 'users', user.uid, 'tahsinLogs', id), {
+          ownerId: user.uid,
+          surahNumber: log.surahNumber,
+          ayahNumber: log.ayahNumber,
+          surahName: log.surahName.slice(0, 80),
+          overallScore: Math.round(Math.min(100, Math.max(0, log.overallScore))),
+          summary: log.summary.slice(0, 600),
+          createdAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `users/${user.uid}/tahsinLogs/${id}`);
+      }
+    }
+  };
+
+  const saveKhatamPlan = async (targetDays: number) => {
+    const id = 'active_plan';
+    const plan: KhatamPlanItem = {
+      id,
+      targetDays: Math.min(365, Math.max(1, targetDays)),
+      totalPages: 604,
+      completedPages: 0,
+      startDate: todayKey(),
+      status: 'active',
+    };
+    setKhatamPlan(plan);
+    if (user?.emailVerified) {
+      try {
+        const ref = doc(db, 'users', user.uid, 'khatamPlans', id);
+        const snap = await getDoc(ref);
+        if (snap.exists() && snap.data().status !== 'completed') {
+          await updateDoc(ref, {
+            targetDays: plan.targetDays,
+            completedPages: 0,
+            startDate: plan.startDate,
+            status: 'active',
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          const newId = snap.exists() ? `plan_${Date.now()}` : id;
+          setKhatamPlan({ ...plan, id: newId });
+          await setDoc(doc(db, 'users', user.uid, 'khatamPlans', newId), {
+            ownerId: user.uid,
+            targetDays: plan.targetDays,
+            totalPages: 604,
+            completedPages: 0,
+            startDate: plan.startDate,
+            status: 'active',
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, `users/${user.uid}/khatamPlans`);
+      }
+    }
+    showToast(`Target khatam ${targetDays} hari disimpan.`);
+  };
+
+  const addTahfidzItem = async (surahNumber: number, surahName: string, ayahNumber: number) => {
+    const id = `tf_${surahNumber}_${ayahNumber}`;
+    if (tahfidzItems.some((t) => t.id === id)) {
+      showToast('Ayat sudah ada di antrean murojaah.');
+      return;
+    }
+    const item: TahfidzItemData = {
+      id,
+      surahNumber,
+      surahName,
+      ayahNumber,
+      stage: 'baru',
+      easeFactor: 2.5,
+      intervalDays: 1,
+      reviewCount: 0,
+      nextReviewDate: todayKey(),
+    };
+    setTahfidzItems((prev) => [item, ...prev]);
+    if (user?.emailVerified) {
+      try {
+        await setDoc(doc(db, 'users', user.uid, 'tahfidzItems', id), {
+          ownerId: user.uid,
+          surahNumber,
+          surahName: surahName.slice(0, 80),
+          ayahNumber,
+          stage: 'baru',
+          easeFactor: 2.5,
+          intervalDays: 1,
+          reviewCount: 0,
+          nextReviewDate: item.nextReviewDate,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `users/${user.uid}/tahfidzItems/${id}`);
+      }
+    }
+    showToast(`QS. ${surahName}:${ayahNumber} ditambahkan ke hafalan.`);
+  };
+
+  const reviewTahfidzItem = async (itemId: string, quality: 'ulang' | 'lumayan' | 'lancar') => {
+    const current = tahfidzItems.find((t) => t.id === itemId);
+    if (!current) return;
+
+    let ease = current.easeFactor;
+    let interval = current.intervalDays;
+    let stage: TahfidzItemData['stage'] = current.stage;
+
+    if (quality === 'ulang') {
+      interval = 1;
+      ease = Math.max(1.3, ease - 0.2);
+      stage = 'baru';
+    } else if (quality === 'lumayan') {
+      interval = Math.max(2, Math.round(interval * 1.3));
+      stage = current.reviewCount >= 1 ? 'proses' : 'baru';
+    } else {
+      interval = Math.min(365, Math.max(3, Math.round(interval * ease)));
+      ease = Math.min(4.0, ease + 0.1);
+      stage = interval >= 14 ? 'mutqin' : interval >= 5 ? 'kuat' : 'proses';
+    }
+
+    const updated: TahfidzItemData = {
+      ...current,
+      easeFactor: Number(ease.toFixed(2)),
+      intervalDays: interval,
+      stage,
+      reviewCount: current.reviewCount + 1,
+      nextReviewDate: addDaysKey(interval),
+    };
+    setTahfidzItems((prev) => prev.map((t) => (t.id === itemId ? updated : t)));
+
+    if (user?.emailVerified) {
+      try {
+        await updateDoc(doc(db, 'users', user.uid, 'tahfidzItems', itemId), {
+          stage: updated.stage,
+          easeFactor: updated.easeFactor,
+          intervalDays: updated.intervalDays,
+          reviewCount: updated.reviewCount,
+          nextReviewDate: updated.nextReviewDate,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `users/${user.uid}/tahfidzItems/${itemId}`);
+      }
+    }
+    showToast(`Jadwal murojaah berikutnya dalam ${interval} hari.`);
+  };
+
+  const toggleBookmark = async (surahNumber: number, surahName: string, ayahNumber: number) => {
+    const id = `bm_${surahNumber}_${ayahNumber}`;
+    const exists = bookmarks.some((b) => b.id === id);
+    if (exists) {
+      setBookmarks((prev) => prev.filter((b) => b.id !== id));
+      if (user?.emailVerified) {
+        try {
+          await deleteDoc(doc(db, 'users', user.uid, 'bookmarks', id));
+        } catch (err) {
+          handleFirestoreError(err, OperationType.DELETE, `users/${user.uid}/bookmarks/${id}`);
+        }
+      }
+      showToast('Penanda ayat dihapus.');
+    } else {
+      const bm: BookmarkData = { id, surahNumber, surahName, ayahNumber, label: `${surahName} : ${ayahNumber}` };
+      setBookmarks((prev) => [bm, ...prev]);
+      if (user?.emailVerified) {
+        try {
+          await setDoc(doc(db, 'users', user.uid, 'bookmarks', id), {
+            ownerId: user.uid,
+            surahNumber,
+            surahName: surahName.slice(0, 80),
+            ayahNumber,
+            label: bm.label,
+            createdAt: serverTimestamp(),
+          });
+        } catch (err) {
+          handleFirestoreError(err, OperationType.CREATE, `users/${user.uid}/bookmarks/${id}`);
+        }
+      }
+      showToast(`Ayat QS. ${surahName}:${ayahNumber} ditandai.`);
+    }
+  };
+
+  const saveJournal = async (entry: Omit<JournalEntryData, 'id'>, existingId?: string) => {
+    const id = existingId || `jn_${Date.now()}`;
+    const displayEntry: JournalEntryData = {
+      ...entry,
+      id,
+      dateDisplay: new Date().toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric' }),
+    };
+    setJournals((prev) =>
+      existingId ? prev.map((j) => (j.id === existingId ? displayEntry : j)) : [displayEntry, ...prev]
+    );
+
+    if (user?.emailVerified) {
+      try {
+        const ref = doc(db, 'users', user.uid, 'journals', id);
+        if (existingId) {
+          await updateDoc(ref, {
+            surahNumber: entry.surahNumber,
+            surahName: entry.surahName.slice(0, 80),
+            ayahNumber: entry.ayahNumber,
+            title: entry.title.slice(0, 140),
+            mood: entry.mood,
+            reflection: entry.reflection.slice(0, 2000),
+            ...(entry.actionStep ? { actionStep: entry.actionStep.slice(0, 500) } : {}),
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          await setDoc(ref, {
+            ownerId: user.uid,
+            surahNumber: entry.surahNumber,
+            surahName: entry.surahName.slice(0, 80),
+            ayahNumber: entry.ayahNumber,
+            title: entry.title.slice(0, 140),
+            mood: entry.mood,
+            reflection: entry.reflection.slice(0, 2000),
+            ...(entry.actionStep ? { actionStep: entry.actionStep.slice(0, 500) } : {}),
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, `users/${user.uid}/journals/${id}`);
+      }
+    }
+    showToast('Refleksi Tadabbur tersimpan.');
+  };
+
+  const deleteJournal = async (id: string) => {
+    setJournals((prev) => prev.filter((j) => j.id !== id));
+    if (user?.emailVerified) {
+      try {
+        await deleteDoc(doc(db, 'users', user.uid, 'journals', id));
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `users/${user.uid}/journals/${id}`);
+      }
+    }
+    showToast('Jurnal dihapus.');
+  };
+
+  const saveQadhaLog = async (dateKey: string, status: 'scheduled' | 'completed', note?: string) => {
+    const exists = Boolean(qadhaLogs[dateKey]);
+    setQadhaLogs((prev) => ({ ...prev, [dateKey]: { dateKey, status, note } }));
+    if (user?.emailVerified) {
+      try {
+        const ref = doc(db, 'users', user.uid, 'qadhaLogs', dateKey);
+        if (exists) {
+          await updateDoc(ref, {
+            status,
+            ...(note ? { note: note.slice(0, 200) } : {}),
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          await setDoc(ref, {
+            ownerId: user.uid,
+            dateKey,
+            status,
+            ...(note ? { note: note.slice(0, 200) } : {}),
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, `users/${user.uid}/qadhaLogs/${dateKey}`);
+      }
+    }
+  };
+
+  const deleteQadhaLog = async (dateKey: string) => {
+    setQadhaLogs((prev) => {
+      const next = { ...prev };
+      delete next[dateKey];
+      return next;
+    });
+    if (user?.emailVerified) {
+      try {
+        await deleteDoc(doc(db, 'users', user.uid, 'qadhaLogs', dateKey));
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `users/${user.uid}/qadhaLogs/${dateKey}`);
+      }
+    }
+  };
+
+  const toggleUmrohCheck = async (id: string) => {
+    const next = umrohChecked.includes(id)
+      ? umrohChecked.filter((x) => x !== id)
+      : [...umrohChecked, id].slice(0, 40);
+    setUmrohChecked(next);
+    if (user?.emailVerified) {
+      try {
+        const ref = doc(db, 'users', user.uid, 'checklists', 'umroh');
+        const snap = await getDoc(ref);
+        if (snap.exists()) {
+          await updateDoc(ref, { checkedIds: next, updatedAt: serverTimestamp() });
+        } else {
+          await setDoc(ref, {
+            ownerId: user.uid,
+            checklistId: 'umroh',
+            checkedIds: next,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, `users/${user.uid}/checklists/umroh`);
+      }
+    }
+  };
+
+  const saveTasbihLog = async (phrase: string, count: number, target: number) => {
+    if (user?.emailVerified && count > 0) {
+      const id = `tb_${Date.now()}`;
+      try {
+        await setDoc(doc(db, 'users', user.uid, 'tasbihLogs', id), {
+          ownerId: user.uid,
+          phrase: phrase.slice(0, 120),
+          count: Math.round(count),
+          target: Math.round(target),
+          createdAt: serverTimestamp(),
+        });
+        showToast(`Dzikir ${count}x tersimpan.`);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `users/${user.uid}/tasbihLogs/${id}`);
+      }
+    } else {
+      showToast(`Target dzikir ${count}x tercapai.`);
+    }
+  };
+
+  const saveQuizScore = async (narratorFilter: string, score: number, totalQuestions: number) => {
+    const nextBest = Math.max(bestQuizScore, score);
+    setBestQuizScore(nextBest);
+    if (user?.emailVerified) {
+      const id = `qz_${Date.now()}`;
+      try {
+        await setDoc(doc(db, 'users', user.uid, 'quizScores', id), {
+          ownerId: user.uid,
+          narratorFilter: narratorFilter.slice(0, 60),
+          score: Math.round(score),
+          totalQuestions: Math.round(totalQuestions),
+          createdAt: serverTimestamp(),
+        });
+        await syncLeaderboard(xp + score * 5, nextBest);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `users/${user.uid}/quizScores/${id}`);
+      }
+    }
+  };
+
+  return (
+    <AppContext.Provider
+      value={{
+        view,
+        setView,
+        ibadahTool,
+        setIbadahTool,
+        activeSurah,
+        setActiveSurah,
+        darkMode,
+        toggleDarkMode,
+        language,
+        setLanguage,
+        city,
+        setCity,
+        prayerSchedule,
+        authReady,
+        user,
+        signInWithGoogle,
+        signOutUser,
+        xp,
+        streakDays,
+        hearts,
+        lastReadSurah,
+        lastReadAyah,
+        addXp,
+        loseHeart,
+        refillHearts,
+        saveLastRead,
+        talimProgress,
+        saveTalimProgress,
+        tadarusLogs,
+        addTadarusLog,
+        tahsinLogs,
+        addTahsinLog,
+        khatamPlan,
+        saveKhatamPlan,
+        tahfidzItems,
+        addTahfidzItem,
+        reviewTahfidzItem,
+        bookmarks,
+        toggleBookmark,
+        journals,
+        saveJournal,
+        deleteJournal,
+        qadhaLogs,
+        saveQadhaLog,
+        deleteQadhaLog,
+        umrohChecked,
+        toggleUmrohCheck,
+        saveTasbihLog,
+        saveQuizScore,
+        leaderboard,
+        toast,
+        showToast,
+      }}
+    >
+      {children}
+    </AppContext.Provider>
+  );
+};
+
+export function useApp() {
+  const ctx = useContext(AppContext);
+  if (!ctx) throw new Error('useApp harus digunakan di dalam AppProvider');
+  return ctx;
+}
