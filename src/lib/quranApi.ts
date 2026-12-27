@@ -115,3 +115,118 @@ export async function fetchSurahTafsir(surahNumber: number): Promise<Record<numb
   }
   return fallback;
 }
+
+export interface MushafPageAyah {
+  surahNumber: number;
+  surahName: string;
+  surahArabicName: string;
+  number: number; // ayah number inside surah
+  arabic: string;
+  juz: number;
+}
+
+const PAGE_CACHE_PREFIX = 'iqraplus_page_v1_';
+
+export async function fetchMushafPage(
+  pageNumber: number
+): Promise<{ page: number; ayahs: MushafPageAyah[]; source: 'offline' | 'cache' | 'online' }> {
+  const safePage = Math.min(604, Math.max(1, Math.round(pageNumber)));
+
+  try {
+    const cached = localStorage.getItem(`${PAGE_CACHE_PREFIX}${safePage}`);
+    if (cached) {
+      const parsed = JSON.parse(cached) as MushafPageAyah[];
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        return { page: safePage, ayahs: parsed, source: 'cache' };
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+
+  try {
+    const res = await fetch(`https://api.alquran.cloud/v1/page/${safePage}/quran-uthmani`);
+    if (res.ok) {
+      const json = await res.json();
+      const rawAyahs = json?.data?.ayahs;
+      if (Array.isArray(rawAyahs) && rawAyahs.length > 0) {
+        const ayahs: MushafPageAyah[] = rawAyahs.map(
+          (item: {
+            numberInSurah: number;
+            text: string;
+            juz?: number;
+            surah: { number: number; englishName?: string; name?: string };
+          }) => {
+            const meta = SURAHS.find((s) => s.number === item.surah.number);
+            return {
+              surahNumber: item.surah.number,
+              surahName: meta?.name ?? item.surah.englishName ?? `Surah ${item.surah.number}`,
+              surahArabicName: meta?.arabicName ?? item.surah.name ?? '',
+              number: item.numberInSurah,
+              arabic: item.text,
+              juz: item.juz ?? meta?.startJuz ?? 1,
+            };
+          }
+        );
+        try {
+          localStorage.setItem(`${PAGE_CACHE_PREFIX}${safePage}`, JSON.stringify(ayahs));
+        } catch {
+          // quota full — still return fetched page
+        }
+        return { page: safePage, ayahs, source: 'online' };
+      }
+    }
+  } catch {
+    // fallback below
+  }
+
+  // Fallback for page 1 (Al-Fatihah) or bundled stub
+  if (safePage === 1 && OFFLINE_SURAHS[1]) {
+    const meta = SURAHS[0];
+    return {
+      page: 1,
+      ayahs: OFFLINE_SURAHS[1].map((a) => ({
+        surahNumber: 1,
+        surahName: meta.name,
+        surahArabicName: meta.arabicName,
+        number: a.number,
+        arabic: a.arabic,
+        juz: 1,
+      })),
+      source: 'offline',
+    };
+  }
+
+  if (safePage === 604 && OFFLINE_SURAHS[112] && OFFLINE_SURAHS[113] && OFFLINE_SURAHS[114]) {
+    const merged: MushafPageAyah[] = [];
+    for (const num of [112, 113, 114]) {
+      const meta = SURAHS.find((s) => s.number === num)!;
+      for (const a of OFFLINE_SURAHS[num]) {
+        merged.push({
+          surahNumber: num,
+          surahName: meta.name,
+          surahArabicName: meta.arabicName,
+          number: a.number,
+          arabic: a.arabic,
+          juz: 30,
+        });
+      }
+    }
+    return { page: 604, ayahs: merged, source: 'offline' };
+  }
+
+  return {
+    page: safePage,
+    ayahs: [
+      {
+        surahNumber: 1,
+        surahName: 'Al-Fatihah',
+        surahArabicName: 'الفاتحة',
+        number: 1,
+        arabic: 'بِسْمِ اللّٰهِ الرَّحْمٰنِ الرَّحِيْمِ',
+        juz: 1,
+      },
+    ],
+    source: 'offline',
+  };
+}

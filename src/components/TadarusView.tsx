@@ -2,8 +2,6 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertCircle,
   CheckCircle2,
-  Eye,
-  EyeOff,
   Loader2,
   Mic,
   Pause,
@@ -96,7 +94,6 @@ export const TadarusView: React.FC = () => {
   const [ayahs, setAyahs] = useState<AyahData[]>([]);
   const [selectedAyahNum, setSelectedAyahNum] = useState(1);
   const [showTajwid, setShowTajwid] = useState(true);
-  const [blindMode, setBlindMode] = useState(false); // Mode Hafalan: samarkan kata yg belum dibaca
   const [autoAdvance, setAutoAdvance] = useState(true);
 
   // Live auto-follow word alignment state
@@ -615,7 +612,7 @@ export const TadarusView: React.FC = () => {
             Auto-Follow Bacaan &amp; Koreksi Realtime
           </h1>
           <p className="mt-1.5 text-xs sm:text-sm text-[#4F5E56] dark:text-[#9FB0A7] max-w-2xl">
-            Setiap kata yang Anda baca akan diikuti dan diberi penanda warna otomatis secara realtime (hijau tepat, kuning perhatikan, merah koreksi), lengkap dengan mode hafalan dan evaluasi AI makhraj &amp; tajwid.
+            Setiap kata yang Anda baca akan diikuti dan diberi penanda warna otomatis secara realtime (hijau tepat, kuning perhatikan, merah koreksi), lengkap dengan evaluasi AI makhraj &amp; tajwid.
           </p>
         </div>
 
@@ -726,19 +723,6 @@ export const TadarusView: React.FC = () => {
                     {liveStats.evaluated > 0 ? `${liveStats.accuracy}%` : '—'}
                   </strong>
                 </span>
-
-                <button
-                  onClick={() => setBlindMode((b) => !b)}
-                  title="Mode Hafalan: samarkan kata yang belum dibaca"
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors ${
-                    blindMode
-                      ? 'border-[#0F5132] bg-[#E8F1EC] text-[#0F5132] dark:border-[#7BC49A] dark:bg-[#173024] dark:text-[#8AD1A8]'
-                      : 'border-[#DCE3DD] dark:border-[#24302A] text-[#5E6E66] dark:text-[#8FA097]'
-                  }`}
-                >
-                  {blindMode ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                  <span>Hafalan</span>
-                </button>
               </div>
             </div>
 
@@ -789,7 +773,6 @@ export const TadarusView: React.FC = () => {
                 className="font-arabic text-3xl sm:text-4xl leading-[2.45] flex flex-wrap gap-x-2 gap-y-3 py-2 max-h-[340px] overflow-y-auto"
               >
                 {alignedWords.map((w, idx) => {
-                  const isHidden = blindMode && (w.status === 'pending' || w.status === 'active');
                   const tajwidRule =
                     showTajwid && w.status === 'pending'
                       ? highlightTajwidWords(w.arabic)[0]?.rule
@@ -813,9 +796,7 @@ export const TadarusView: React.FC = () => {
                           WORD_STATUS_CLASS[w.status]
                         } ${tajwidRule && tajwidRule !== 'normal' ? `tajwid-${tajwidRule}` : ''}`}
                       >
-                        <span className={isHidden ? 'blur-md select-none opacity-45' : ''}>
-                          {w.arabic}
-                        </span>
+                        {w.arabic}
                       </button>
                       {isEndOfAyah && (
                         <span
@@ -866,7 +847,7 @@ export const TadarusView: React.FC = () => {
               </div>
 
               {/* Focus ayah translation/latin */}
-              {currentAyah && !blindMode && (
+              {currentAyah && (
                 <div className="pt-3 border-t border-[#ECEFEC] dark:border-[#1E2823] space-y-1">
                   <p className="text-xs italic text-[#0F5132] dark:text-[#8AD1A8]">{currentAyah.latin}</p>
                   <p className="text-xs sm:text-sm text-[#4F5E56] dark:text-[#B0BFB7]">{currentAyah.translation}</p>
