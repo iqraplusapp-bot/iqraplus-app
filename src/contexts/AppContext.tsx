@@ -32,6 +32,7 @@ export type AppView =
   | 'tahfidz'
   | 'tafhim'
   | 'tadabbur'
+  | 'ustadz'
   | 'ibadah'
   | 'settings';
 

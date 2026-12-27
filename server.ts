@@ -298,6 +298,84 @@ app.post('/api/ai/hadith-explain', async (req, res) => {
   }
 });
 
+// 5. AI Ustadz (Islamic Q&A Forum & Floating Assistant)
+app.post('/api/ai/ustadz', async (req, res) => {
+  if (!ensureApiKey(res)) return;
+
+  try {
+    const { question, topic, history, language } = req.body ?? {};
+    if (!question || typeof question !== 'string' || !question.trim()) {
+      res.status(400).json({ error: 'Pertanyaan wajib diisi.' });
+      return;
+    }
+
+    const cleanQuestion = question.trim().slice(0, 1000);
+    const cleanTopic = typeof topic === 'string' && topic.trim() ? topic.trim().slice(0, 60) : 'Umum';
+    const langLabel = language === 'ar' ? 'Arabic (العربية)' : language === 'en' ? 'English' : 'Bahasa Indonesia';
+
+    const historyLines = Array.isArray(history)
+      ? history
+          .slice(-6)
+          .filter(
+            (m): m is { role: string; text: string } =>
+              Boolean(m && typeof m.role === 'string' && typeof m.text === 'string' && m.text.trim())
+          )
+          .map((m) => `${m.role === 'user' ? 'Penanya' : 'AI Ustadz'}: ${m.text.trim().slice(0, 500)}`)
+          .join('\n')
+      : '';
+
+    const prompt = [
+      historyLines ? `Riwayat percakapan sebelumnya:\n${historyLines}\n` : '',
+      `Topik: ${cleanTopic}`,
+      `Pertanyaan: ${cleanQuestion}`,
+      `Berikan jawaban yang hangat, santun, sejuk, objektif, dan terstruktur dalam ${langLabel}.`,
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const interaction = await ai.interactions.create({
+      model: 'gemini-helium',
+      input: prompt,
+      system_instruction: [
+        `Kamu adalah asisten Tanya Jawab Islami ("AI Ustadz") di aplikasi iqra+ yang ramah, bijak, dan beradab.`,
+        `Selalu jawab dalam ${langLabel} menggunakan format JSON valid sesuai skema.`,
+        `Rujuk Al-Qur'an dan hadits shahih yang relevan jika yakin; jika ada perbedaan pendapat ulama (ikhtilaf) sebutkan secara ringkas dan adil tanpa menyalahkan.`,
+        `Jangan mengklaim sebagai mufti atau mengeluarkan fatwa mengikat; akhiri pengingat adab bahwa untuk kasus hukum, waris, talak, medis, atau pribadi yang rumit sebaiknya berkonsultasi langsung dengan ulama/ustadz setempat (Wallahu a'lam bish-shawab).`,
+      ].join(' '),
+      store: false,
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: {
+          type: 'object',
+          properties: {
+            answer: { type: 'string', description: 'Jawaban utama yang jelas, ramah, dan terstruktur (2-4 paragraf singkat)' },
+            references: {
+              type: 'array',
+              items: { type: 'string' },
+              description: 'Daftar singkat dalil Al-Qur\'an atau hadits rujukan (maksimal 3 item)',
+            },
+            followUps: {
+              type: 'array',
+              items: { type: 'string' },
+              description: '2-3 saran pertanyaan lanjutan yang relevan',
+            },
+            note: { type: 'string', description: 'Catatan singkat adab/ikhtilaf atau Wallahu a\'lam' },
+          },
+          required: ['answer', 'references', 'followUps', 'note'],
+        },
+      },
+    });
+
+    const parsed = JSON.parse((interaction.output_text ?? '').trim());
+    res.json(parsed);
+  } catch (err) {
+    console.error('AI Ustadz Error:', err);
+    const message = err instanceof Error ? err.message : 'Gagal memuat jawaban AI Ustadz.';
+    res.status(502).json({ error: message });
+  }
+});
+
 async function startServer() {
   const isProd = process.env.NODE_ENV === 'production';
 

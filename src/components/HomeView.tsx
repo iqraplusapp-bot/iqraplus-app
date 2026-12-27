@@ -17,6 +17,7 @@ import {
   Layers,
   Mail,
   MapPin,
+  MessageSquareText,
   Pause,
   Plane,
   Play,
@@ -113,6 +114,7 @@ export const HomeView: React.FC = () => {
     { id: 'tahfidz', title: t.pillars.tahfidz.title, sub: t.pillars.tahfidz.sub, icon: Layers, tint: 'bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300' },
     { id: 'tafhim', title: t.pillars.tafhim.title, sub: t.pillars.tafhim.sub, icon: BookOpen, tint: 'bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300' },
     { id: 'tadabbur', title: t.pillars.tadabbur.title, sub: t.pillars.tadabbur.sub, icon: Feather, tint: 'bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300' },
+    { id: 'ustadz', title: t.pillars.ustadz.title, sub: t.pillars.ustadz.sub, icon: MessageSquareText, tint: 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300' },
   ];
 
   const ibadahTiles: {
@@ -246,7 +248,7 @@ export const HomeView: React.FC = () => {
           </span>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
           {pillarTiles.map((item) => {
             const Icon = item.icon;
             return (

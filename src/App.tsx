@@ -15,6 +15,7 @@ import {
   Home,
   Layers,
   Menu,
+  MessageSquareText,
   Moon,
   Plane,
   ScrollText,
@@ -37,6 +38,8 @@ import { TadarusView } from './components/TadarusView';
 import { TahfidzView } from './components/TahfidzView';
 import { TafhimView } from './components/TafhimView';
 import { TadabburView } from './components/TadabburView';
+import { UstadzView } from './components/UstadzView';
+import { FloatingUstadzChat } from './components/FloatingUstadzChat';
 import { IbadahView } from './components/IbadahView';
 import { SettingsView } from './components/SettingsView';
 import { getHijriDisplay } from './lib/prayerTimes';
@@ -77,6 +80,7 @@ const AppShell: React.FC = () => {
     { key: 'tahfidz', label: t.pillars.tahfidz.title, view: 'tahfidz', icon: Layers, tint: 'bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300' },
     { key: 'tafhim', label: t.pillars.tafhim.title, view: 'tafhim', icon: BookOpen, tint: 'bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300' },
     { key: 'tadabbur', label: t.pillars.tadabbur.title, view: 'tadabbur', icon: Feather, tint: 'bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300' },
+    { key: 'ustadz', label: t.pillars.ustadz.title, view: 'ustadz', icon: MessageSquareText, tint: 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300' },
   ];
 
   const ibadahLinks: NavEntry[] = [
@@ -340,6 +344,9 @@ const AppShell: React.FC = () => {
                 ))}
               </div>
 
+              {/* Header Install App (PWA) Button */}
+              <PWAInstallButton headerMode />
+
               {/* Visible Light / Dark Mode Toggle */}
               <button
                 onClick={toggleDarkMode}
@@ -373,6 +380,7 @@ const AppShell: React.FC = () => {
           {view === 'tahfidz' && <TahfidzView />}
           {view === 'tafhim' && <TafhimView />}
           {view === 'tadabbur' && <TadabburView />}
+          {view === 'ustadz' && <UstadzView />}
           {view === 'ibadah' && <IbadahView />}
           {view === 'settings' && <SettingsView />}
         </main>
@@ -411,6 +419,9 @@ const AppShell: React.FC = () => {
           <span className="text-[10px] font-medium mt-0.5 leading-none">{t.menu}</span>
         </button>
       </nav>
+
+      {/* Floating Tanya Ustadz Chat with Tooltip on All Pages */}
+      <FloatingUstadzChat />
 
       {/* Offline Status Indicator */}
       <OfflineIndicator />

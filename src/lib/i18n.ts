@@ -28,6 +28,7 @@ export interface UIStrings {
     tahfidz: string;
     tafhim: string;
     tadabbur: string;
+    ustadz: string;
     ibadah: string;
     settings: string;
   };
@@ -37,7 +38,9 @@ export interface UIStrings {
     tahfidz: { title: string; sub: string };
     tafhim: { title: string; sub: string };
     tadabbur: { title: string; sub: string };
+    ustadz: { title: string; sub: string };
   };
+  askUstadzTooltip: string;
   ibadahLabels: {
     jadwal: string;
     jadwalFull: string;
@@ -125,7 +128,7 @@ export const STRINGS: Record<AppLanguage, UIStrings> = {
   id: {
     brandSub: "Al-Qur'an & Ibadah",
     home: 'Beranda',
-    coreSection: "5 Pilar Al-Qur'an",
+    coreSection: "6 Pilar Utama",
     ibadahSection: 'Sarana Ibadah',
     settings: 'Pengaturan',
     menu: 'Menu',
@@ -144,6 +147,7 @@ export const STRINGS: Record<AppLanguage, UIStrings> = {
       tahfidz: 'Tahfidz & Murojaah',
       tafhim: 'Tafhim · Mushaf 30 Juz',
       tadabbur: 'Tadabbur · Jurnal Ayat',
+      ustadz: 'AI Ustadz · Forum Tanya Jawab',
       ibadah: 'Sarana Ibadah',
       settings: 'Pengaturan',
     },
@@ -153,7 +157,9 @@ export const STRINGS: Record<AppLanguage, UIStrings> = {
       tahfidz: { title: 'Tahfidz', sub: 'Hafalan' },
       tafhim: { title: 'Tafhim', sub: '30 Juz & Tafsir' },
       tadabbur: { title: 'Tadabbur', sub: 'Jurnal Ayat' },
+      ustadz: { title: 'AI Ustadz', sub: 'Forum Islami' },
     },
+    askUstadzTooltip: 'Tanya Ustadz',
     ibadahLabels: {
       jadwal: 'Jadwal',
       jadwalFull: 'Jadwal Sholat',
@@ -249,7 +255,7 @@ export const STRINGS: Record<AppLanguage, UIStrings> = {
   en: {
     brandSub: "Qur'an & Worship",
     home: 'Home',
-    coreSection: "5 Qur'an Pillars",
+    coreSection: "6 Core Pillars",
     ibadahSection: 'Daily Worship',
     settings: 'Settings',
     menu: 'Menu',
@@ -268,6 +274,7 @@ export const STRINGS: Record<AppLanguage, UIStrings> = {
       tahfidz: 'Tahfidz & Review',
       tafhim: 'Tafhim · 30 Juz Mushaf',
       tadabbur: 'Tadabbur · Verse Journal',
+      ustadz: 'AI Ustadz · Islamic Q&A Forum',
       ibadah: 'Daily Worship',
       settings: 'Settings',
     },
@@ -277,7 +284,9 @@ export const STRINGS: Record<AppLanguage, UIStrings> = {
       tahfidz: { title: 'Tahfidz', sub: 'Memorize' },
       tafhim: { title: 'Tafhim', sub: '30 Juz & Tafsir' },
       tadabbur: { title: 'Tadabbur', sub: 'Verse Journal' },
+      ustadz: { title: 'AI Ustadz', sub: 'Islamic Q&A' },
     },
+    askUstadzTooltip: 'Ask Ustadz',
     ibadahLabels: {
       jadwal: 'Prayer',
       jadwalFull: 'Prayer Times',
@@ -373,7 +382,7 @@ export const STRINGS: Record<AppLanguage, UIStrings> = {
   ar: {
     brandSub: 'القرآن والعبادات',
     home: 'الرئيسية',
-    coreSection: 'أركان القرآن الخمسة',
+    coreSection: 'الأركان الستة الرئيسية',
     ibadahSection: 'العبادات اليومية',
     settings: 'الإعدادات',
     menu: 'القائمة',
@@ -392,6 +401,7 @@ export const STRINGS: Record<AppLanguage, UIStrings> = {
       tahfidz: 'التحفيظ والمراجعة',
       tafhim: 'التفهيم · المصحف والتفسير',
       tadabbur: 'التدبر · يوميات الآيات',
+      ustadz: 'أستاذ الذكاء · منتدى الأسئلة الإسلامية',
       ibadah: 'العبادات اليومية',
       settings: 'الإعدادات',
     },
@@ -401,7 +411,9 @@ export const STRINGS: Record<AppLanguage, UIStrings> = {
       tahfidz: { title: 'التحفيظ', sub: 'حفظ ومراجعة' },
       tafhim: { title: 'التفهيم', sub: '٣٠ جزءاً وتفسير' },
       tadabbur: { title: 'التدبر', sub: 'يوميات الآيات' },
+      ustadz: { title: 'أستاذ الذكاء', sub: 'منتدى إسلامي' },
     },
+    askUstadzTooltip: 'اسأل الأستاذ',
     ibadahLabels: {
       jadwal: 'الصلاة',
       jadwalFull: 'مواقيت الصلاة',
