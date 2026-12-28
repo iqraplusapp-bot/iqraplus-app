@@ -99,6 +99,12 @@ export default defineConfig(() => {
     ],
     optimizeDeps: {
       include: ['react', 'react-dom', 'react-dom/client', 'lucide-react'],
+      exclude: ['@quran-lab/tajweedformer'],
+    },
+    build: {
+      rollupOptions: {
+        external: [/^node:/],
+      },
     },
     resolve: {
       dedupe: ['react', 'react-dom'],

@@ -27,6 +27,7 @@ import {
   type AlignedWord,
   type WordMatchStatus,
 } from '../lib/recitationMatcher';
+import { UnifiedTahsinPanel } from './UnifiedTahsinPanel';
 
 type TahfidzScope = 'ayat' | 'surat' | 'halaman';
 type HideMode = 'full' | 'half' | 'show';
@@ -876,6 +877,9 @@ export const TahfidzView: React.FC = () => {
                 · {cursorIndex}/{liveStats.total} kata
               </span>
             </div>
+
+            {/* Primary Tahsin AI Engine (Free: Quran Lab + Firebase AI Logic Tutor | Pro: Nabr Live) */}
+            <UnifiedTahsinPanel surahNumber={selectedSurah} ayahNumber={selectedAyahNum} contextLabel="Tahfidz" />
 
             {/* Sticky Top Mic + Waveform + AI Tahsin Action Bar */}
             <div className="sticky top-16 z-10 rounded-2xl border border-[#DCE3DD] dark:border-[#24302A] bg-white/95 dark:bg-[#131A17]/95 backdrop-blur-md shadow-xs px-4 py-3 space-y-2.5">

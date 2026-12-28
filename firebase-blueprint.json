@@ -17,6 +17,7 @@
         "cityLng": { "type": "number" },
         "lastReadSurah": { "type": "integer" },
         "lastReadAyah": { "type": "integer" },
+        "subscriptionTier": { "type": "string", "enum": ["free", "pro"], "description": "Read-only client subscription tier (managed server-side)" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },

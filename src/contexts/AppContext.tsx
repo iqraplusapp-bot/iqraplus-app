@@ -216,6 +216,8 @@ interface AppContextValue {
   hearts: number;
   lastReadSurah: number;
   lastReadAyah: number;
+  subscriptionTier: 'free' | 'pro';
+  isPro: boolean;
   addXp: (amount: number) => Promise<void>;
   loseHeart: () => void;
   refillHearts: () => void;
@@ -320,6 +322,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const [hearts, setHearts] = useState<number>(() => Number(localCache.hearts ?? 5));
   const [lastReadSurah, setLastReadSurah] = useState<number>(() => Number(localCache.lastReadSurah ?? 1));
   const [lastReadAyah, setLastReadAyah] = useState<number>(() => Number(localCache.lastReadAyah ?? 1));
+  const [subscriptionTier, setSubscriptionTier] = useState<'free' | 'pro'>('free');
 
   const [talimProgress, setTalimProgress] = useState<Record<string, TalimProgressItem>>(
     () => (localCache.talimProgress as Record<string, TalimProgressItem>) ?? {}
@@ -487,6 +490,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           cityLng: currentCity.lng,
           lastReadSurah: 1,
           lastReadAyah: 1,
+          subscriptionTier: 'free',
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
@@ -511,6 +515,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       if (!active) return;
       if (!u) {
         setUser(null);
+        setSubscriptionTier('free');
         setAuthReady(true);
         return;
       }
@@ -555,6 +560,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           if (typeof d.hearts === 'number') setHearts(d.hearts);
           if (typeof d.lastReadSurah === 'number') setLastReadSurah(d.lastReadSurah);
           if (typeof d.lastReadAyah === 'number') setLastReadAyah(d.lastReadAyah);
+          setSubscriptionTier(d.subscriptionTier === 'pro' ? 'pro' : 'free');
           if (d.language === 'id' || d.language === 'en' || d.language === 'ar') setLanguageState(d.language);
         },
         (err) => handleFirestoreError(err, OperationType.GET, `users/${uid}`)
@@ -1843,6 +1849,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         hearts,
         lastReadSurah,
         lastReadAyah,
+        subscriptionTier,
+        isPro: subscriptionTier === 'pro',
         addXp,
         loseHeart,
         refillHearts,

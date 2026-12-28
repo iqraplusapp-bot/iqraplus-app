@@ -48,6 +48,8 @@ import { FloatingUstadzChat } from './components/FloatingUstadzChat';
 import { IbadahView } from './components/IbadahView';
 import { SettingsView } from './components/SettingsView';
 import { AuthModal } from './components/AuthModal';
+import { TajweedFormerPanel } from './components/TajweedFormerPanel';
+import { prefetchTajweedModel } from './lib/tajweedFormer';
 import { getHijriDisplay } from './lib/prayerTimes';
 import { LANGUAGE_OPTIONS, STRINGS } from './lib/i18n';
 
@@ -95,11 +97,15 @@ const AppShell: React.FC = () => {
     };
     document.addEventListener('mousedown', onDocClick);
     document.addEventListener('keydown', onEsc);
+    prefetchTajweedModel();
     return () => {
       document.removeEventListener('mousedown', onDocClick);
       document.removeEventListener('keydown', onEsc);
     };
   }, []);
+
+  const isQuranLabSampleQuery =
+    typeof window !== 'undefined' && window.location.search.includes('quranlab-sample');
 
   const roleOptions: {
     id: AccountRole;
@@ -506,6 +512,11 @@ const AppShell: React.FC = () => {
 
         {/* Scrollable Workspace */}
         <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 pt-6 pb-24 lg:pb-12">
+          {isQuranLabSampleQuery && (
+            <div className="mb-6">
+              <TajweedFormerPanel surahNumber={1} ayahNumber={1} autoRunSample />
+            </div>
+          )}
           {view === 'home' && <HomeView />}
           {view === 'talim' && <TalimView />}
           {view === 'tadarus' && <TadarusView />}

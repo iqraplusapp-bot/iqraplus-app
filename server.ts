@@ -1,11 +1,18 @@
 import express from 'express';
+import http from 'http';
 import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 import { GoogleGenAI } from '@google/genai';
+import WebSocket, { WebSocketServer } from 'ws';
+import { encode as msgpackEncode, decode as msgpackDecode } from '@msgpack/msgpack';
 
 dotenv.config();
+
+const firebaseConfigJson = JSON.parse(
+  fs.readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'firebase-applet-config.json'), 'utf8')
+) as { projectId: string; apiKey: string; firestoreDatabaseId: string };
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -45,6 +52,227 @@ function ensureApiKey(res: express.Response): boolean {
 app.get('/api/health', (_req, res) => {
   res.json({ status: 'ok', service: 'iqra+' });
 });
+
+// Nabr Pro engine status (never exposes API key)
+app.get('/api/nabr/status', (_req, res) => {
+  res.json({
+    configured: Boolean(process.env.NABR_API_KEY && process.env.NABR_API_KEY.trim()),
+    protocol: 'wss-msgpack-v2',
+  });
+});
+
+interface NabrProCheckResult {
+  allowed: boolean;
+  uid?: string;
+  reason?: string;
+}
+
+async function verifyNabrProUser(idToken: string): Promise<NabrProCheckResult> {
+  if (!idToken || typeof idToken !== 'string') {
+    return { allowed: false, reason: 'auth_required' };
+  }
+  try {
+    // 1. Verify Firebase ID token via Identity Toolkit accounts:lookup (no Admin IAM needed)
+    const authRes = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(firebaseConfigJson.apiKey)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken }),
+      }
+    );
+    if (!authRes.ok) {
+      return { allowed: false, reason: 'invalid_token' };
+    }
+    const authData = (await authRes.json()) as { users?: { localId?: string }[] };
+    const uid = authData.users?.[0]?.localId;
+    if (!uid) {
+      return { allowed: false, reason: 'invalid_token' };
+    }
+
+    // 2. Read users/{uid} using the caller's own Bearer token (enforced by firestore.rules)
+    const docUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(firebaseConfigJson.projectId)}/databases/${encodeURIComponent(firebaseConfigJson.firestoreDatabaseId)}/documents/users/${encodeURIComponent(uid)}`;
+    const fsRes = await fetch(docUrl, {
+      headers: { Authorization: `Bearer ${idToken}` },
+    });
+    if (!fsRes.ok) {
+      return { allowed: false, uid, reason: 'profile_unreadable' };
+    }
+    const docData = (await fsRes.json()) as {
+      fields?: { subscriptionTier?: { stringValue?: string } };
+    };
+    const tier = docData.fields?.subscriptionTier?.stringValue ?? 'free';
+    if (tier !== 'pro') {
+      return { allowed: false, uid, reason: 'pro_subscription_required' };
+    }
+    return { allowed: true, uid };
+  } catch {
+    return { allowed: false, reason: 'verification_failed' };
+  }
+}
+
+function attachNabrProxy(server: http.Server): void {
+  const wss = new WebSocketServer({ noServer: true });
+
+  server.on('upgrade', (req, socket, head) => {
+    try {
+      const reqUrl = new URL(req.url ?? '', 'http://localhost');
+      if (reqUrl.pathname !== '/api/nabr/ws') {
+        return;
+      }
+      wss.handleUpgrade(req, socket, head, (clientWs) => {
+        wss.emit('connection', clientWs, req);
+      });
+    } catch {
+      socket.destroy();
+    }
+  });
+
+  wss.on('connection', (clientWs) => {
+    let upstream: WebSocket | null = null;
+    let verified = false;
+    let closed = false;
+
+    const sendJson = (payload: Record<string, unknown>) => {
+      if (clientWs.readyState === WebSocket.OPEN) {
+        clientWs.send(JSON.stringify(payload));
+      }
+    };
+
+    const cleanup = () => {
+      if (closed) return;
+      closed = true;
+      if (upstream && upstream.readyState === WebSocket.OPEN) {
+        upstream.close();
+      }
+      upstream = null;
+    };
+
+    clientWs.on('close', cleanup);
+    clientWs.on('error', cleanup);
+
+    clientWs.on('message', async (raw, isBinary) => {
+      if (isBinary) {
+        // Binary frames from client are raw 16kHz mono s16le WAV audio chunks
+        if (!verified || !upstream || upstream.readyState !== WebSocket.OPEN) return;
+        const buf = Buffer.isBuffer(raw) ? raw : Buffer.from(raw as ArrayBuffer);
+        upstream.send(
+          msgpackEncode({
+            method: 'CHECK_TILAWA_AUDIO',
+            audio: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength),
+            client_sent_at_ms: Date.now(),
+          })
+        );
+        return;
+      }
+
+      let msg: Record<string, unknown>;
+      try {
+        msg = JSON.parse(raw.toString()) as Record<string, unknown>;
+      } catch {
+        sendJson({ event: 'QRC_ERROR', code: 'invalid_json', message: 'Invalid control message.' });
+        return;
+      }
+
+      const method = String(msg.method ?? '');
+
+      if (method === 'START_TILAWA_SESSION') {
+        const nabrKey = (process.env.NABR_API_KEY ?? '').trim();
+        if (!nabrKey) {
+          sendJson({
+            event: 'QRC_ERROR',
+            code: 'nabr_not_configured',
+            message: 'Nabr API belum dikonfigurasi pada server (tambahkan secret NABR_API_KEY).',
+          });
+          clientWs.close();
+          return;
+        }
+
+        const idToken = typeof msg.idToken === 'string' ? msg.idToken : '';
+        const check = await verifyNabrProUser(idToken);
+        if (!check.allowed) {
+          sendJson({
+            event: 'QRC_ERROR',
+            code: check.reason ?? 'pro_subscription_required',
+            message:
+              check.reason === 'pro_subscription_required'
+                ? 'Mesin Nabr hanya tersedia untuk akun iqra+ Pro.'
+                : 'Autentikasi akun Pro gagal. Silakan masuk ulang.',
+          });
+          clientWs.close();
+          return;
+        }
+
+        verified = true;
+        const baseWs = (process.env.NABR_WS_URL ?? 'wss://api.qurani.ai/v2').trim();
+        const langRaw = typeof msg.lang === 'string' ? msg.lang : 'id';
+        const lang = ['ar', 'en', 'es', 'tr', 'id', 'ur'].includes(langRaw) ? langRaw : 'id';
+        const sep = baseWs.includes('?') ? '&' : '?';
+        const upstreamUrl = `${baseWs}${sep}${new URLSearchParams({
+          api_key: nabrKey,
+          lang,
+          audio_format: 'wav',
+        }).toString()}`;
+
+        const chapterIndex = Math.max(1, Math.min(114, Number(msg.chapter_index) || 1));
+        const verseIndex = Math.max(1, Math.min(286, Number(msg.verse_index) || 1));
+        const wordIndex = Math.max(1, Number(msg.word_index) || 1);
+        const hafzLevel = Math.max(1, Math.min(3, Number(msg.hafz_level) || 1));
+        const tajweedLevel = Math.max(1, Math.min(5, Number(msg.tajweed_level) || 1));
+
+        upstream = new WebSocket(upstreamUrl, { maxPayload: 26 * 1024 * 1024 });
+
+        upstream.on('error', () => {
+          sendJson({
+            event: 'QRC_ERROR',
+            code: 'upstream_error',
+            message: 'Koneksi ke server Nabr terputus.',
+          });
+          clientWs.close();
+        });
+
+        upstream.on('close', () => {
+          if (!closed) {
+            sendJson({ event: 'TILAWA_SESSION_ENDED' });
+            clientWs.close();
+          }
+        });
+
+        upstream.on('message', (upRaw) => {
+          if (typeof upRaw === 'string') return;
+          try {
+            const buf = Buffer.isBuffer(upRaw) ? upRaw : Buffer.from(upRaw as ArrayBuffer);
+            const decoded = msgpackDecode(new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength)) as Record<string, unknown>;
+            sendJson(decoded);
+            if (decoded.event === 'QRC_CLIENT_CONNECTED' && upstream && upstream.readyState === WebSocket.OPEN) {
+              upstream.send(
+                msgpackEncode({
+                  method: 'START_TILAWA_SESSION',
+                  chapter_index: chapterIndex,
+                  verse_index: verseIndex,
+                  word_index: wordIndex,
+                  hafz_level: hafzLevel,
+                  tajweed_level: tajweedLevel,
+                })
+              );
+            }
+          } catch {
+            // ignore malformed binary packet
+          }
+        });
+        return;
+      }
+
+      if (!verified || !upstream || upstream.readyState !== WebSocket.OPEN) return;
+
+      if (method === 'KEEP_ALIVE') {
+        upstream.send(msgpackEncode({ method: 'KEEP_ALIVE', sent_at: Date.now() }));
+      } else if (method === 'RESET_TILAWA_SESSION') {
+        upstream.send(msgpackEncode({ method: 'RESET_TILAWA_SESSION' }));
+      }
+    });
+  });
+}
 
 // 1. AI Tahsin Analyzer (Realtime Recitation Feedback)
 app.post('/api/ai/tahsin', async (req, res) => {
@@ -436,7 +664,10 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  const server = http.createServer(app);
+  attachNabrProxy(server);
+
+  server.listen(PORT, '0.0.0.0', () => {
     console.log(`iqra+ server running at http://localhost:${PORT}`);
   });
 }

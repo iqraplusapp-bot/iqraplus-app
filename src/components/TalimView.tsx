@@ -25,6 +25,7 @@ import {
   type TalimMethodId,
 } from '../data/talimLessons';
 import { useApp } from '../contexts/AppContext';
+import { UnifiedTahsinPanel } from './UnifiedTahsinPanel';
 
 const METHOD_STORAGE_KEY = 'iqraplus_talim_method_v1';
 
@@ -713,6 +714,9 @@ export const TalimView: React.FC = () => {
               </p>
               <p className="text-xs font-medium text-[#0F5132] dark:text-[#8AD1A8]">{drill.latin}</p>
             </div>
+
+            {/* Primary Tahsin AI Engine (Free: Quran Lab + Firebase AI Logic Tutor | Pro: Nabr Live) */}
+            <UnifiedTahsinPanel surahNumber={1} ayahNumber={1} contextLabel="Ta'lim" />
 
             {/* Microphone Controls */}
             <div className="flex flex-col items-center gap-3 py-2">
