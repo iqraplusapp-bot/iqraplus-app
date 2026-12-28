@@ -49,6 +49,80 @@ function ensureApiKey(res: express.Response): boolean {
   return true;
 }
 
+function handleGeminiError(
+  res: express.Response,
+  label: string,
+  err: unknown,
+  fallbackMessage: string
+): void {
+  const e = err as {
+    status?: number;
+    statusCode?: number;
+    message?: string;
+    body?: unknown;
+    cause?: { statusCode?: number; body?: unknown };
+  };
+
+  let status = Number(e?.status ?? e?.statusCode ?? e?.cause?.statusCode ?? 0) || 502;
+  let detailMessage = '';
+  let reason = '';
+
+  const rawBody = e?.body ?? e?.cause?.body;
+  if (typeof rawBody === 'string' && rawBody.trim()) {
+    try {
+      const parsed = JSON.parse(rawBody);
+      const errObj = Array.isArray(parsed) ? parsed[0]?.error : parsed?.error;
+      if (errObj) {
+        if (typeof errObj.code === 'number') status = errObj.code;
+        if (typeof errObj.message === 'string') detailMessage = errObj.message;
+        const details = Array.isArray(errObj.details) ? errObj.details : [];
+        const info = details.find((d: { reason?: string }) => typeof d?.reason === 'string');
+        if (info?.reason) reason = info.reason;
+      }
+    } catch {
+      // ignore unparseable body
+    }
+  }
+
+  const isAuthError =
+    status === 401 ||
+    status === 403 ||
+    reason === 'ACCOUNT_STATE_INVALID' ||
+    reason === 'API_KEY_INVALID' ||
+    /UNAUTHENTICATED|API_KEY_INVALID|ACCOUNT_STATE_INVALID/i.test(detailMessage);
+
+  console.error(`${label}:`, {
+    status,
+    reason: reason || undefined,
+    message: detailMessage || (e?.message ?? fallbackMessage),
+  });
+
+  if (isAuthError) {
+    res.status(status === 403 ? 403 : 401).json({
+      error:
+        reason === 'ACCOUNT_STATE_INVALID'
+          ? 'Kunci API Gemini yang terpasang tidak aktif karena service account terkait telah dinonaktifkan atau dihapus. Silakan pilih atau perbarui GEMINI_API_KEY di panel Settings > Secrets.'
+          : 'Autentikasi API Gemini gagal (401/403). Periksa atau pilih ulang GEMINI_API_KEY di panel Settings > Secrets.',
+      code: reason || 'UNAUTHENTICATED',
+    });
+    return;
+  }
+
+  if (status === 429) {
+    res.status(429).json({
+      error: 'Kuota API Gemini sedang habis atau terkena batas laju (429). Coba lagi sebentar atau periksa tier kunci API di Settings > Secrets.',
+      code: reason || 'RESOURCE_EXHAUSTED',
+    });
+    return;
+  }
+
+  const safeStatus = status >= 400 && status < 600 ? status : 502;
+  res.status(safeStatus).json({
+    error: detailMessage || (err instanceof Error ? err.message : fallbackMessage),
+    ...(reason ? { code: reason } : {}),
+  });
+}
+
 app.get('/api/health', (_req, res) => {
   res.json({ status: 'ok', service: 'iqra+' });
 });
@@ -384,9 +458,7 @@ app.post('/api/ai/tahsin', async (req, res) => {
       evaluation: parsed,
     });
   } catch (err) {
-    console.error('AI Tahsin Error:', err);
-    const message = err instanceof Error ? err.message : 'Gagal menganalisis bacaan.';
-    res.status(502).json({ error: message });
+    handleGeminiError(res, 'AI Tahsin Error', err, 'Gagal menganalisis bacaan.');
   }
 });
 
@@ -447,9 +519,7 @@ app.post('/api/ai/tafhim', async (req, res) => {
     const parsed = JSON.parse((interaction.output_text ?? '').trim());
     res.json(parsed);
   } catch (err) {
-    console.error('AI Tafhim Error:', err);
-    const message = err instanceof Error ? err.message : 'Gagal memuat penjelasan AI Tafhim.';
-    res.status(502).json({ error: message });
+    handleGeminiError(res, 'AI Tafhim Error', err, 'Gagal memuat penjelasan AI Tafhim.');
   }
 });
 
@@ -493,9 +563,7 @@ app.post('/api/ai/tts', async (req, res) => {
 
     res.json({ audioBase64: audio.data, mimeType: 'audio/wav' });
   } catch (err) {
-    console.error('AI TTS Error:', err);
-    const message = err instanceof Error ? err.message : 'Gagal menghasilkan audio.';
-    res.status(502).json({ error: message });
+    handleGeminiError(res, 'AI TTS Error', err, 'Gagal menghasilkan audio.');
   }
 });
 
@@ -520,9 +588,7 @@ app.post('/api/ai/hadith-explain', async (req, res) => {
 
     res.json({ explanation: (interaction.output_text ?? '').trim() });
   } catch (err) {
-    console.error('AI Hadith Explain Error:', err);
-    const message = err instanceof Error ? err.message : 'Gagal memuat penjelasan hadits.';
-    res.status(502).json({ error: message });
+    handleGeminiError(res, 'AI Hadith Explain Error', err, 'Gagal memuat penjelasan hadits.');
   }
 });
 
@@ -598,9 +664,7 @@ app.post('/api/ai/ustadz', async (req, res) => {
     const parsed = JSON.parse((interaction.output_text ?? '').trim());
     res.json(parsed);
   } catch (err) {
-    console.error('AI Ustadz Error:', err);
-    const message = err instanceof Error ? err.message : 'Gagal memuat jawaban AI Ustadz.';
-    res.status(502).json({ error: message });
+    handleGeminiError(res, 'AI Ustadz Error', err, 'Gagal memuat jawaban AI Ustadz.');
   }
 });
 
