@@ -33,6 +33,34 @@
   }
 }
 
+/* Enterprise carousel compositor-only motion */
+@keyframes hero-progress {
+  from { transform: scaleX(0); }
+  to { transform: scaleX(1); }
+}
+
+@keyframes hero-ken-burns {
+  from { transform: scale(1.0); }
+  to { transform: scale(1.065); }
+}
+
+.animate-hero-progress {
+  animation-name: hero-progress;
+  animation-timing-function: linear;
+  animation-fill-mode: forwards;
+}
+
+.animate-hero-ken-burns {
+  animation-name: hero-ken-burns;
+  animation-duration: 7.5s;
+  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  animation-fill-mode: forwards;
+}
+
+.carousel-ease {
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
 /* Smooth reduced motion respect */
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {

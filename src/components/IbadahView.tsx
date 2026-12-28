@@ -618,7 +618,7 @@ export const IbadahView: React.FC = () => {
             <h3 className="text-base font-semibold text-[#17211C] dark:text-[#EEF2EE]">Papan Peringkat</h3>
             {leaderboard.length === 0 ? (
               <p className="text-xs text-[#5E6E66] dark:text-[#8FA097]">
-                Masuk dengan Google untuk menyimpan skor dan melihat peringkat pembelajar lainnya.
+                Masuk atau daftar akun untuk menyimpan skor dan melihat peringkat pembelajar lainnya.
               </p>
             ) : (
               <div className="divide-y divide-[#DCE3DD] dark:divide-[#24302A]">

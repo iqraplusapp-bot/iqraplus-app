@@ -298,7 +298,10 @@ const COPY: Record<
 export const SettingsView: React.FC = () => {
   const {
     user,
+    openAuthModal,
     signInWithGoogle,
+    resendVerificationEmail,
+    refreshUserVerification,
     signOutUser,
     darkMode,
     toggleDarkMode,
@@ -513,37 +516,79 @@ export const SettingsView: React.FC = () => {
         </div>
 
         {user ? (
-          <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl bg-[#F4F7F4] dark:bg-[#19221E] p-4">
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="w-11 h-11 rounded-full bg-[#E8F1EC] dark:bg-[#173024] flex items-center justify-center text-[#0F5132] dark:text-[#7BC49A] shrink-0">
-                <User className="w-5 h-5" />
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl bg-[#F4F7F4] dark:bg-[#19221E] p-4">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-11 h-11 rounded-full bg-[#E8F1EC] dark:bg-[#173024] flex items-center justify-center text-[#0F5132] dark:text-[#7BC49A] shrink-0">
+                  <User className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold text-[#17211C] dark:text-[#EEF2EE] truncate">
+                    {user.displayName || s.defaultUser}
+                  </p>
+                  <p className="text-xs text-[#5E6E66] dark:text-[#8FA097] truncate">{user.email}</p>
+                </div>
               </div>
-              <div className="min-w-0">
-                <p className="text-sm font-semibold text-[#17211C] dark:text-[#EEF2EE] truncate">
-                  {user.displayName || s.defaultUser}
-                </p>
-                <p className="text-xs text-[#5E6E66] dark:text-[#8FA097] truncate">{user.email}</p>
-              </div>
+              <button
+                onClick={signOutUser}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl border border-[#CFD8D1] dark:border-[#2C3A33] bg-white dark:bg-[#0D1210] text-xs font-semibold hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>{s.signOut}</span>
+              </button>
             </div>
-            <button
-              onClick={signOutUser}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl border border-[#CFD8D1] dark:border-[#2C3A33] bg-white dark:bg-[#0D1210] text-xs font-semibold hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-              <span>{s.signOut}</span>
-            </button>
+
+            {!user.emailVerified && (
+              <div className="rounded-2xl border border-amber-200 dark:border-amber-900/70 bg-amber-50 dark:bg-amber-950/35 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <p className="text-xs text-amber-900 dark:text-amber-200 leading-relaxed">
+                  {language === 'en'
+                    ? 'Verify your email address to enable full cloud sync across devices.'
+                    : language === 'ar'
+                      ? 'يرجى تأكيد بريدك الإلكتروني لتفعيل المزامنة السحابية الكاملة عبر أجهزتك.'
+                      : 'Verifikasi email Anda agar sinkronisasi cloud lintas perangkat aktif sepenuhnya.'}
+                </p>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    onClick={resendVerificationEmail}
+                    className="px-3 py-1.5 rounded-xl border border-amber-300 dark:border-amber-700 bg-white dark:bg-[#0D1210] text-xs font-semibold text-amber-900 dark:text-amber-200 hover:bg-amber-100/60 dark:hover:bg-amber-900/40 transition-colors"
+                  >
+                    {language === 'en' ? 'Resend' : language === 'ar' ? 'إعادة إرسال' : 'Kirim Ulang'}
+                  </button>
+                  <button
+                    onClick={() => refreshUserVerification()}
+                    className="px-3 py-1.5 rounded-xl bg-amber-700 text-white text-xs font-semibold hover:bg-amber-800 transition-colors"
+                  >
+                    {language === 'en' ? 'I Have Verified' : language === 'ar' ? 'تم التأكيد' : 'Sudah Verifikasi'}
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         ) : (
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 rounded-2xl bg-[#F4F7F4] dark:bg-[#19221E] p-4">
-            <p className="text-xs sm:text-sm text-[#4F5E56] dark:text-[#9FB0A7] leading-relaxed max-w-lg">
+          <div className="flex flex-col gap-4 rounded-2xl bg-[#F4F7F4] dark:bg-[#19221E] p-4">
+            <p className="text-xs sm:text-sm text-[#4F5E56] dark:text-[#9FB0A7] leading-relaxed max-w-2xl">
               {s.syncDesc}
             </p>
-            <button
-              onClick={signInWithGoogle}
-              className="px-5 py-2.5 rounded-xl bg-[#0F5132] text-white text-xs sm:text-sm font-semibold hover:bg-[#0B3E26] transition-colors whitespace-nowrap shrink-0"
-            >
-              {s.signInGoogle}
-            </button>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <button
+                onClick={() => openAuthModal('signin')}
+                className="px-5 py-2.5 rounded-xl bg-[#0F5132] text-white text-xs sm:text-sm font-semibold hover:bg-[#0B3E26] transition-colors whitespace-nowrap"
+              >
+                {language === 'en' ? 'Sign In' : language === 'ar' ? 'تسجيل الدخول' : 'Masuk'}
+              </button>
+              <button
+                onClick={() => openAuthModal('signup')}
+                className="px-5 py-2.5 rounded-xl border border-[#0F5132] dark:border-[#4E9F72] text-[#0F5132] dark:text-[#8AD1A8] bg-white dark:bg-[#0D1210] text-xs sm:text-sm font-semibold hover:bg-[#0F5132]/8 transition-colors whitespace-nowrap"
+              >
+                {language === 'en' ? 'Create Account' : language === 'ar' ? 'إنشاء حساب' : 'Daftar Akun'}
+              </button>
+              <button
+                onClick={signInWithGoogle}
+                className="px-4 py-2.5 rounded-xl border border-[#CFD8D1] dark:border-[#2C3A33] bg-white dark:bg-[#0D1210] text-xs sm:text-sm font-medium text-[#314038] dark:text-[#C4D3CB] hover:bg-black/5 dark:hover:bg-white/5 transition-colors whitespace-nowrap"
+              >
+                {s.signInGoogle}
+              </button>
+            </div>
           </div>
         )}
 

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   BookOpen,
@@ -106,13 +106,13 @@ const HERO_COPY: Record<
     hadithCta: 'Mulai Ta\'lim & Pre-Test',
     hadithSecondaryCta: 'Lihat Kuis Hadits',
     spotlightEyebrow: 'Spotlight Ekosistem iqra+',
-    spotlightTitle: 'Satu Platform Al-Qur\'an untuk Pribadi hingga Pesantren',
-    spotlightSub: 'Belajar terstruktur dari huruf Hijaiyah hingga tadabbur, tahfidz, kelas multi-tenant, dan forum AI Ustadz.',
+    spotlightTitle: 'Ekosistem Al-Qur\'an Lengkap: Dari Hijaiyah hingga Tahfidz AI',
+    spotlightSub: 'Tujuh metode belajar Nusantara, koreksi bacaan live per kata, setoran hafalan 604 halaman, dan kelas multi-tenant.',
     spotlightItems: [
-      { title: 'Pre-Test Penempatan', desc: 'Tes adaptif cepat langsung menuju jilid yang sesuai.' },
-      { title: 'Kelas & Token Santri', desc: 'Guru buka kelas, santri gabung pakai kode 6 karakter.' },
-      { title: 'Tahsin & AI Ustadz', desc: 'Koreksi bacaan dan tanya jawab Islami 24 jam.' },
-      { title: 'Ibadah & Offline PWA', desc: 'Jadwal sholat, kiblat, doa, dzikir tanpa iklan.' },
+      { title: 'Ta\'lim Multi-Metode', desc: '7 metode populer Indonesia (Iqro\', Qiro\'ati, Ummi, Tilawati, Yanbu\'a, Al-Baghdadi, Wafa) + Pre-Test adaptif.' },
+      { title: 'Tadarus Auto-Follow AI', desc: 'Tanda warna kata realtime (hijau, kuning, merah), waveform suara, dan evaluasi makhraj & tajwid.' },
+      { title: 'Tahfidz 604 Halaman', desc: 'Setoran Per Ayat, Per Surat & Per Halaman, Mode Hafalan auto-reveal, Intip Kata, serta murojaah SM-2.' },
+      { title: 'Kelas & Multi-Tenant', desc: 'Peran Institusi, Guru, Santri & Orang Tua dengan kode undangan kelas 6 karakter.' },
     ],
     spotlightCta: 'Kelola Kelas & Lembaga',
     donateEyebrow: 'Infaq Jariyah Digital',
@@ -121,15 +121,15 @@ const HERO_COPY: Record<
     donatePoints: ['100% bebas iklan & gratis diakses', 'Pemeliharaan server & audio murottal', 'Pengembangan kurikulum pesantren & kelas'],
     donateCta: 'Dukung Sekarang',
     updatesEyebrow: 'Perkembangan Terkini iqra+',
-    updatesTitle: 'Rilis Multi-Tenant, Pre-Test Penempatan & Hero Baru',
-    updatesSub: 'Pembaruan terbaru untuk mempercepat pembelajaran Al-Qur\'an di lembaga, kelas, dan keluarga.',
+    updatesTitle: 'AI Tahsin Live, Mode Hafalan & Penomoran Ayat Arab',
+    updatesSub: 'Rangkuman pembaruan aktif yang siap digunakan sekarang di seluruh modul belajar dan ibadah.',
     updates: [
-      { label: 'Multi-Role', detail: 'Switch akun Institusi, Guru/Ustadz, Santri & Orang Tua' },
-      { label: 'Kelas Token', detail: 'Buka kelas, salin/reset token undangan & pantau progres' },
-      { label: 'Pre-Test Ta\'lim', detail: 'Uji kemampuan 6 soal untuk langsung lompat ke Jilid tepat' },
-      { label: '3 Bahasa & RTL', detail: 'Dukungan penuh Indonesia, English, dan العربية' },
+      { label: 'Ta\'lim + Suara AI', detail: 'Latihan dengar lambat/normal, kirim rekaman suara & evaluasi realtime.' },
+      { label: 'Tadarus Auto-Follow', detail: 'Kontrol mikrofon melayang di atas mushaf dengan penandaan warna otomatis.' },
+      { label: 'Tahfidz & Hafalan', detail: 'Mode Per Ayat/Surat/Halaman 604, uji penuh/50%, dan buka kata otomatis.' },
+      { label: 'Angka Arab & Pengaturan', detail: 'Penomoran ayat Arab (﴿١﴾), GPS & pencarian kota, pratinjau font, 3 bahasa RTL & PWA.' },
     ],
-    updatesCta: 'Coba Fitur Kelas',
+    updatesCta: 'Coba Tadarus AI',
     roleStripPrefix: 'Mode Aktif',
     roleStripCta: 'Buka Kelas & Lembaga',
     roleStripSub: {
@@ -153,13 +153,13 @@ const HERO_COPY: Record<
     hadithCta: 'Start Ta\'lim & Pre-Test',
     hadithSecondaryCta: 'Explore Hadith Quiz',
     spotlightEyebrow: 'iqra+ Platform Spotlight',
-    spotlightTitle: 'One Qur\'an Ecosystem for Learners & Institutions',
-    spotlightSub: 'Structured learning from Hijaiyah foundations to tahfidz, tadabbur, multi-tenant classes, and AI Ustadz Q&A.',
+    spotlightTitle: 'Complete Qur\'an Ecosystem: From Hijaiyah to AI Tahfidz',
+    spotlightSub: 'Seven Indonesian learning methods, live word-by-word reading feedback, 604-page memorization, and multi-tenant classes.',
     spotlightItems: [
-      { title: 'Placement Pre-Test', desc: 'Quick adaptive test to jump straight to your level.' },
-      { title: 'Classes & Invite Tokens', desc: 'Teachers open rooms with 6-character join tokens.' },
-      { title: 'Tahsin & AI Ustadz', desc: 'Recitation guidance and Islamic Q&A forum.' },
-      { title: 'Daily Worship & PWA', desc: 'Prayer times, qibla, duas & offline support.' },
+      { title: 'Multi-Method Ta\'lim', desc: '7 popular methods (Iqro\', Qiro\'ati, Ummi, Tilawati, Yanbu\'a, Al-Baghdadi, Wafa) + adaptive pre-test.' },
+      { title: 'Auto-Follow AI Tadarus', desc: 'Live word color marking (green, amber, red), waveform, and makhraj & tajwid review.' },
+      { title: '604-Page Tahfidz', desc: 'By Ayah, Surah, or Mushaf page with auto-reveal Memorization Mode, peek word & SM-2 review.' },
+      { title: 'Multi-Tenant Classes', desc: 'Institution, Teacher, Student & Parent roles with 6-character class join tokens.' },
     ],
     spotlightCta: 'Open Classes & Org',
     donateEyebrow: 'Ongoing Charity (Sadaqah Jariyah)',
@@ -168,15 +168,15 @@ const HERO_COPY: Record<
     donatePoints: ['Ad-free & free for students', 'Server & recitation audio upkeep', 'New curriculum & school features'],
     donateCta: 'Support iqra+',
     updatesEyebrow: 'Latest iqra+ Progress',
-    updatesTitle: 'Multi-Tenant Roles, Placement Test & Enterprise Hero',
-    updatesSub: 'Recent enhancements designed to accelerate Qur\'an learning across schools, teachers, and families.',
+    updatesTitle: 'Live AI Tahsin, Memorization Mode & Arabic Ayah Numbers',
+    updatesSub: 'A summary of active updates available now across every study and worship module.',
     updates: [
-      { label: 'Multi-Role', detail: 'Switch between Institution, Teacher, Student & Parent' },
-      { label: 'Class Tokens', detail: 'Create classes, share/reset 6-char tokens & track rosters' },
-      { label: 'Ta\'lim Pre-Test', detail: '6-question placement test to skip mastered volumes' },
-      { label: '3 Languages & RTL', detail: 'Full Indonesian, English, and Arabic support' },
+      { label: 'Ta\'lim + Voice AI', detail: 'Normal/slow audio drills, voice submission & realtime feedback.' },
+      { label: 'Auto-Follow Tadarus', detail: 'Sticky top mic bar above the mushaf with live word color tracking.' },
+      { label: 'Tahfidz & Recall', detail: 'Ayah/Surah/Page 604 scope, full/50% hidden mode & auto-reveal words.' },
+      { label: 'Arabic Numerals & Settings', detail: 'Eastern Arabic ayah markers (﴿١﴾), GPS & city search, font preview, ID/EN/AR RTL & PWA.' },
     ],
-    updatesCta: 'Explore Classes',
+    updatesCta: 'Try AI Tadarus',
     roleStripPrefix: 'Active Mode',
     roleStripCta: 'Open Classes & Org',
     roleStripSub: {
@@ -200,13 +200,13 @@ const HERO_COPY: Record<
     hadithCta: 'ابدأ التعليم واختبار المستوى',
     hadithSecondaryCta: 'اختبار الحديث',
     spotlightEyebrow: 'أبرز مزايا منصة iqra+',
-    spotlightTitle: 'منصة قرآنية متكاملة للأفراد والمؤسسات التعليمية',
-    spotlightSub: 'تعلّم متدرج من الحروف الهجائية حتى التحفيظ والتدبر والفصول متعددة الأدوار ومنتدى الأستاذ الذكي.',
+    spotlightTitle: 'منصة قرآنية متكاملة: من الحروف الهجائية حتى التحفيظ الذكي',
+    spotlightSub: 'سبعة مناهج تعليمية معتمدة، وتتبع فوري للتلاوة كلمة بكلمة، وحفظ المصحف (٦٠٤ صفحات) وفصول متعددة الأدوار.',
     spotlightItems: [
-      { title: 'اختبار تحديد المستوى', desc: 'تقييم سريع للانتقال مباشرة إلى المستوى المناسب.' },
-      { title: 'الفصول ورموز الدعوة', desc: 'ينشئ المعلم فصلاً برمز انضمام من ٦ أحرف.' },
-      { title: 'التحسين والأستاذ الذكي', desc: 'مراجعة التلاوة وإجابة الاستفسارات الإسلامية.' },
-      { title: 'العبادات والعمل دون إنترنت', desc: 'مواقيت الصلاة والقبلة والأدعية كـ PWA.' },
+      { title: 'تعليم متعدد المناهج', desc: '٧ مناهج (إقرأ، قراءتي، أمي، تلاوتي، ينبوع، البغدادي، وفا) مع اختبار مستوى تكيّفي.' },
+      { title: 'تدارس بالتتبع التلقائي', desc: 'تلوين فوري للكلمات (أخضر، أصفر، أحمر)، موجات صوتية، وتقييم المخارج والتجويد.' },
+      { title: 'تحفيظ ٦٠٤ صفحات', desc: 'حسب الآية أو السورة أو الصفحة مع وضع الحفظ التلقائي وتلميح الكلمات ومراجعة SM-2.' },
+      { title: 'فصول متعددة الأدوار', desc: 'أدوار المؤسسة والمعلم والطالب وولي الأمر برمز انضمام من ٦ أحرف.' },
     ],
     spotlightCta: 'إدارة الفصول والمؤسسة',
     donateEyebrow: 'صدقة جارية رقمية',
@@ -215,15 +215,15 @@ const HERO_COPY: Record<
     donatePoints: ['تطبيق مجاني وخالٍ من الإعلانات', 'صيانة الخوادم وصوتيات التلاوة', 'تطوير مناهج المعاهد والفصول'],
     donateCta: 'ساهم الآن',
     updatesEyebrow: 'آخر تطورات تطبيق iqra+',
-    updatesTitle: 'أدوار متعددة، اختبار تحديد المستوى، وواجهة رئيسية مطوّرة',
-    updatesSub: 'أحدث التحسينات لتسريع رحلة تعلّم القرآن في المدارس والحلقات والأسرة.',
+    updatesTitle: 'التحسين الذكي المباشر، وضع الحفظ وأرقام الآيات العربية',
+    updatesSub: 'ملخص التحديثات المتاحة الآن في جميع وحدات التعلّم والعبادة.',
     updates: [
-      { label: 'أدوار متعددة', detail: 'التبديل بين المؤسسة والمعلم والطالب وولي الأمر' },
-      { label: 'رموز الفصول', detail: 'إنشاء الفصول ومشاركة رمز الدعوة ومتابعة الطلاب' },
-      { label: 'اختبار المستوى', detail: '٦ أسئلة لتحديد الجزء المناسب دون البدء من الصفر' },
-      { label: '٣ لغات ودعم RTL', detail: 'دعم كامل للإندونيسية والإنجليزية والعربية' },
+      { label: 'التعليم + الصوت الذكي', detail: 'استماع عادي/بطيء، إرسال تسجيل صوتي وتقييم فوري.' },
+      { label: 'تدارس بالتتبع الفوري', detail: 'شريط ميكروفون ثابت أعلى المصحف مع تلوين تلقائي للكلمات.' },
+      { label: 'التحفيظ والمراجعة', detail: 'نطاق آية/سورة/صفحة ٦٠٤ ووضع إخفاء كلي أو ٥٠٪.' },
+      { label: 'أرقام عربية وإعدادات', detail: 'أرقام آيات عربية (﴿١﴾)، GPS وبحث المدن، معاينة الخط، ٣ لغات RTL وPWA.' },
     ],
-    updatesCta: 'جرّب ميزة الفصول',
+    updatesCta: 'جرّب التدارس الذكي',
     roleStripPrefix: 'الوضع الحالي',
     roleStripCta: 'افتح الفصول والمؤسسة',
     roleStripSub: {
@@ -271,6 +271,55 @@ export const HomeView: React.FC = () => {
   const [isHoveringSlider, setIsHoveringSlider] = useState(false);
   const [donationOpen, setDonationOpen] = useState(false);
   const [selectedTier, setSelectedTier] = useState('t2');
+  const swipeStartX = useRef<number | null>(null);
+  const isRtl = language === 'ar';
+
+  const goHeroSlide = useCallback((nextIdx: number) => {
+    setHeroSlide(((nextIdx % HERO_SLIDE_COUNT) + HERO_SLIDE_COUNT) % HERO_SLIDE_COUNT);
+  }, []);
+
+  const stepHeroSlide = useCallback((delta: number) => {
+    setHeroSlide((prev) => (((prev + delta) % HERO_SLIDE_COUNT) + HERO_SLIDE_COUNT) % HERO_SLIDE_COUNT);
+  }, []);
+
+  const handleHeroPointerDown = (e: React.PointerEvent<HTMLElement>) => {
+    if ((e.target as HTMLElement).closest('button, a')) return;
+    swipeStartX.current = e.clientX;
+  };
+
+  const handleHeroPointerUp = (e: React.PointerEvent<HTMLElement>) => {
+    if (swipeStartX.current === null) return;
+    const dx = e.clientX - swipeStartX.current;
+    swipeStartX.current = null;
+    if (Math.abs(dx) < 42) return;
+    const forward = isRtl ? dx > 0 : dx < 0;
+    stepHeroSlide(forward ? 1 : -1);
+  };
+
+  const handleHeroKeyDown = (e: React.KeyboardEvent<HTMLElement>) => {
+    if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      stepHeroSlide(isRtl ? -1 : 1);
+    } else if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      stepHeroSlide(isRtl ? 1 : -1);
+    }
+  };
+
+  const getHeroPanelClass = (idx: number) => {
+    if (heroSlide === idx) {
+      return 'opacity-100 translate-x-0 scale-100 blur-0 pointer-events-auto z-10';
+    }
+    const isBefore = idx < heroSlide;
+    const offsetClass = isBefore
+      ? isRtl
+        ? 'translate-x-8'
+        : '-translate-x-8'
+      : isRtl
+        ? '-translate-x-8'
+        : 'translate-x-8';
+    return `opacity-0 ${offsetClass} scale-[0.985] blur-[2px] pointer-events-none z-0`;
+  };
 
   useEffect(() => {
     const updateClock = () => {
@@ -299,7 +348,7 @@ export const HomeView: React.FC = () => {
       setActiveSlide((prev) => (prev === 0 ? 1 : 0));
     }, 7000);
     return () => window.clearInterval(interval);
-  }, [autoPlay, isHoveringSlider]);
+  }, [autoPlay, isHoveringSlider, activeSlide]);
 
   // Enterprise Hero auto-slider (5 slides)
   useEffect(() => {
@@ -308,7 +357,7 @@ export const HomeView: React.FC = () => {
       setHeroSlide((prev) => (prev + 1) % HERO_SLIDE_COUNT);
     }, HERO_SLIDE_MS);
     return () => window.clearInterval(timer);
-  }, [heroAutoPlay, heroHovering]);
+  }, [heroAutoPlay, heroHovering, heroSlide]);
 
   const roleMeta = {
     institusi: { icon: Building2, tint: 'bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300' },
@@ -375,131 +424,126 @@ export const HomeView: React.FC = () => {
     <div className="space-y-6 pb-4">
       {/* Enterprise Automatic 5-Slide Hero Carousel */}
       <section
+        tabIndex={0}
         onMouseEnter={() => setHeroHovering(true)}
         onMouseLeave={() => setHeroHovering(false)}
+        onPointerDown={handleHeroPointerDown}
+        onPointerUp={handleHeroPointerUp}
+        onPointerCancel={() => {
+          swipeStartX.current = null;
+        }}
+        onKeyDown={handleHeroKeyDown}
         aria-roledescription="carousel"
         aria-label="iqra+ Highlights"
-        className="rounded-3xl overflow-hidden border border-[#E3E9E4] dark:border-[#212C27] bg-[#10261D] text-white relative shadow-sm"
+        className="group rounded-3xl overflow-hidden bg-[#0D2118] text-white relative shadow-[0_12px_32px_-16px_rgba(15,81,50,0.45)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0F5132]/60 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-[#0D1210] touch-pan-y select-none"
       >
-        {HERO_SLIDE_IMAGES.map((img, idx) => (
-          <img
-            key={img.src}
-            src={img.src}
-            alt={img.alt}
-            referrerPolicy="no-referrer"
-            loading={idx === 0 ? 'eager' : 'lazy'}
-            className={`absolute inset-0 w-full h-full object-cover object-center transition-all duration-700 ease-out ${
-              heroSlide === idx ? 'opacity-60 scale-100' : 'opacity-0 scale-105 pointer-events-none'
+        {/* Layered Background Photography with Smooth Cross-Fade & Subtle Ken Burns Drift */}
+        <div className="absolute inset-0 overflow-hidden bg-[#0D2118]">
+          {HERO_SLIDE_IMAGES.map((img, idx) => {
+            const active = heroSlide === idx;
+            return (
+              <div
+                key={img.src}
+                className={`absolute inset-0 transition-opacity duration-[900ms] carousel-ease ${
+                  active ? 'opacity-100' : 'opacity-0 pointer-events-none'
+                }`}
+              >
+                <img
+                  src={img.src}
+                  alt={img.alt}
+                  referrerPolicy="no-referrer"
+                  loading={idx === 0 ? 'eager' : 'lazy'}
+                  className={`w-full h-full object-cover object-center opacity-70 will-change-transform ${
+                    active ? 'animate-hero-ken-burns' : 'scale-105'
+                  }`}
+                  style={
+                    active
+                      ? { animationPlayState: heroAutoPlay && !heroHovering ? 'running' : 'paused' }
+                      : undefined
+                  }
+                />
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Measured Directional Contrast Scrim (cross-fades smoothly per slide tone) */}
+        {[
+          'from-[#071D13]/94 via-[#0C3523]/78 to-[#071C13]/42',
+          'from-[#0B1C16]/94 via-[#122D23]/78 to-[#131C14]/42',
+          'from-[#071A1F]/94 via-[#0D322E]/78 to-[#091D1A]/42',
+          'from-[#1E160A]/94 via-[#18271D]/78 to-[#0B1E15]/42',
+          'from-[#08191B]/94 via-[#112A30]/78 to-[#0A1C1A]/42',
+        ].map((grad, idx) => (
+          <div
+            key={grad}
+            aria-hidden="true"
+            className={`absolute inset-0 bg-gradient-to-r rtl:bg-gradient-to-l ${grad} transition-opacity duration-[900ms] carousel-ease pointer-events-none ${
+              heroSlide === idx ? 'opacity-100' : 'opacity-0'
             }`}
           />
         ))}
         <div
-          className={`absolute inset-0 transition-colors duration-700 ${
-            heroSlide === 0
-              ? 'bg-gradient-to-br from-[#082116]/90 via-[#0F3F29]/72 to-[#092217]/55'
-              : heroSlide === 1
-                ? 'bg-gradient-to-br from-[#0D1E19]/92 via-[#143328]/72 to-[#1D241C]/52'
-                : heroSlide === 2
-                  ? 'bg-gradient-to-br from-[#091F24]/90 via-[#0F3833]/72 to-[#0E241E]/55'
-                  : heroSlide === 3
-                    ? 'bg-gradient-to-br from-[#231B0E]/92 via-[#1D2D21]/72 to-[#0D2118]/52'
-                    : 'bg-gradient-to-br from-[#0B1E1A]/92 via-[#142D34]/74 to-[#0D1F1B]/52'
-          }`}
+          aria-hidden="true"
+          className="absolute inset-0 bg-gradient-to-t from-black/50 via-transparent to-black/15 pointer-events-none"
         />
 
-        <div className="relative p-5 sm:p-7 flex flex-col justify-between min-h-[268px] sm:min-h-[280px] gap-5">
-          {/* Slide Top Control Bar */}
-          <div className="flex items-center justify-between gap-2 flex-wrap">
-            <div className="flex items-center gap-1 overflow-x-auto no-scrollbar max-w-full pb-0.5" role="tablist">
-              {hc.tabs.map((label, idx) => {
-                const active = heroSlide === idx;
-                return (
-                  <button
-                    key={label}
-                    role="tab"
-                    aria-selected={active}
-                    onClick={() => setHeroSlide(idx)}
-                    className={`px-2.5 py-1 rounded-lg text-[11px] font-medium whitespace-nowrap transition-colors shrink-0 ${
-                      active
-                        ? 'bg-white text-[#0F5132] font-semibold'
-                        : 'bg-white/10 text-white/80 hover:bg-white/20 hover:text-white'
-                    }`}
-                  >
-                    {idx + 1}. {label}
-                  </button>
-                );
-              })}
-            </div>
+        {/* Subtle Inner Frame Hairline */}
+        <div
+          aria-hidden="true"
+          className="absolute inset-0 rounded-3xl ring-1 ring-inset ring-white/12 pointer-events-none z-20"
+        />
 
-            <div className="flex items-center gap-1 shrink-0 ms-auto">
-              <span className="text-[11px] font-mono tabular-nums text-white/70 px-1.5 hidden sm:inline">
-                {hc.slideCounter(heroSlide + 1, HERO_SLIDE_COUNT)}
-              </span>
-              <button
-                onClick={() => setHeroSlide((prev) => (prev - 1 + HERO_SLIDE_COUNT) % HERO_SLIDE_COUNT)}
-                aria-label={hc.prevAria}
-                className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white transition-colors"
-              >
-                <ChevronLeft className={`w-4 h-4 ${language === 'ar' ? 'rotate-180' : ''}`} />
-              </button>
-              <button
-                onClick={() => setHeroAutoPlay((p) => !p)}
-                aria-label={heroAutoPlay ? hc.pauseAria : hc.playAria}
-                className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white transition-colors"
-              >
-                {heroAutoPlay ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
-              </button>
-              <button
-                onClick={() => setHeroSlide((prev) => (prev + 1) % HERO_SLIDE_COUNT)}
-                aria-label={hc.nextAria}
-                className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white transition-colors"
-              >
-                <ChevronRight className={`w-4 h-4 ${language === 'ar' ? 'rotate-180' : ''}`} />
-              </button>
-            </div>
-          </div>
-
-          {/* Slide 1: Jadwal Sholat */}
-          {heroSlide === 0 && (
-            <div className="space-y-5">
-              <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
-                <div className="space-y-1.5">
-                  <p className="text-xs text-white/80 flex items-center gap-1.5">
-                    <MapPin className="w-3.5 h-3.5 shrink-0" />
-                    <span>{city.name} · {prayerSchedule?.hijriDate ?? getHijriDisplay()}</span>
+        {/* Content Surface */}
+        <div className="relative z-10 p-6 sm:p-8 lg:p-9 flex flex-col justify-between gap-6">
+          {/* Stacked Slide Viewport (zero height jitter, true directional cross-transition) */}
+          <div className="grid items-center">
+            {/* Slide 1: Jadwal Sholat */}
+            <div
+              aria-hidden={heroSlide !== 0}
+              className={`col-start-1 row-start-1 flex flex-col justify-center gap-6 transition-[opacity,transform,filter] duration-[650ms] carousel-ease will-change-transform ${getHeroPanelClass(0)}`}
+            >
+              <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-5">
+                <div className="space-y-2 max-w-xl">
+                  <p className="text-xs font-medium tracking-wide text-white/80 flex items-center gap-1.5">
+                    <MapPin className="w-3.5 h-3.5 shrink-0 text-[#A9DFBE]" />
+                    <span>{city.name}</span>
+                    <span aria-hidden="true" className="text-white/40">·</span>
+                    <span>{prayerSchedule?.hijriDate ?? getHijriDisplay()}</span>
                   </p>
-                  <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight leading-snug">
+                  <h1 className="text-2xl sm:text-3xl lg:text-[2.1rem] font-semibold tracking-tight leading-[1.2] text-balance">
                     {firstName ? d.greetingNamed(firstName) : d.greeting}
                   </h1>
-                  <p className="text-sm text-white/80 max-w-md">
+                  <p className="text-sm sm:text-[15px] text-white/80 max-w-md leading-relaxed">
                     {nextPrayer
                       ? d.nextPrayer(localizedNextPrayer, nextPrayer.time, nextPrayer.remainingText)
                       : d.fallbackSubtitle}
                   </p>
                 </div>
 
-                <div className="flex sm:flex-col items-center sm:items-end justify-between gap-2 shrink-0">
+                <div className="flex sm:flex-col items-center sm:items-end justify-between gap-3 shrink-0">
                   <div className="text-start sm:text-end">
-                    <p className="text-[11px] text-white/75">{d.makkahClock}</p>
-                    <p className="font-mono text-2xl font-semibold tabular-nums leading-none mt-1">
+                    <p className="text-[11px] text-white/70 tracking-wide">{d.makkahClock}</p>
+                    <p className="font-mono text-2xl sm:text-[28px] font-semibold tabular-nums leading-none mt-1 tracking-tight">
                       {makkahTime}
                     </p>
                   </div>
                   <button
+                    tabIndex={heroSlide === 0 ? 0 : -1}
                     onClick={() => {
                       setActiveSurah(lastReadSurah);
                       setView('tafhim');
                     }}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-white text-[#0F5132] px-4 py-2 text-xs font-semibold hover:bg-[#E8F1EC] transition-colors whitespace-nowrap shrink-0"
+                    className="inline-flex items-center gap-2 rounded-xl bg-white text-[#0F5132] px-4 py-2.5 text-xs font-semibold hover:bg-[#E8F1EC] active:scale-[0.98] transition-all whitespace-nowrap shrink-0 shadow-sm"
                   >
                     <span>{d.continueRead(lastSurahMeta.name, lastReadAyah)}</span>
-                    <ArrowRight className={`w-3.5 h-3.5 ${language === 'ar' ? 'rotate-180' : ''}`} />
+                    <ArrowRight className={`w-3.5 h-3.5 ${isRtl ? 'rotate-180' : ''}`} />
                   </button>
                 </div>
               </div>
 
               {prayerSchedule && (
-                <div className="grid grid-cols-5 gap-2 pt-3.5 border-t border-white/15">
+                <div className="grid grid-cols-5 gap-1.5 sm:gap-2.5 pt-4 border-t border-white/15">
                   {[
                     ['Subuh', prayerSchedule.Subuh],
                     ['Dzuhur', prayerSchedule.Dzuhur],
@@ -511,106 +555,122 @@ export const HomeView: React.FC = () => {
                     return (
                       <button
                         key={name}
+                        tabIndex={heroSlide === 0 ? 0 : -1}
                         onClick={() => {
                           setIbadahTool('jadwal');
                           setView('ibadah');
                         }}
-                        className={`rounded-xl py-2 px-1.5 text-center transition-colors ${
-                          isNext ? 'bg-white/20 ring-1 ring-white/40' : 'hover:bg-white/10'
+                        className={`rounded-xl py-2.5 px-1.5 text-center transition-all duration-200 ${
+                          isNext
+                            ? 'bg-white/18 ring-1 ring-white/45 shadow-xs'
+                            : 'hover:bg-white/10'
                         }`}
                       >
-                        <p className="text-[10px] sm:text-xs text-white/80 truncate">
+                        <p
+                          className={`text-[10px] sm:text-xs truncate ${
+                            isNext ? 'text-white font-semibold' : 'text-white/75'
+                          }`}
+                        >
                           {d.prayerNames[name] ?? name}
                         </p>
-                        <p className="font-mono text-xs sm:text-sm font-semibold tabular-nums mt-0.5">{time}</p>
+                        <p className="font-mono text-xs sm:text-sm font-semibold tabular-nums mt-0.5">
+                          {time}
+                        </p>
                       </button>
                     );
                   })}
                 </div>
               )}
             </div>
-          )}
 
-          {/* Slide 2: Hadits Keutamaan Belajar & Mengajar Al-Qur'an */}
-          {heroSlide === 1 && (
-            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-5">
-              <div className="space-y-2.5 max-w-2xl">
-                <p className="text-xs font-medium text-[#A9DFBE]">
-                  {hc.hadithEyebrow} · {hc.hadithSource}
+            {/* Slide 2: Hadits Keutamaan Belajar & Mengajar Al-Qur'an */}
+            <div
+              aria-hidden={heroSlide !== 1}
+              className={`col-start-1 row-start-1 flex flex-col lg:flex-row lg:items-center justify-between gap-6 transition-[opacity,transform,filter] duration-[650ms] carousel-ease will-change-transform ${getHeroPanelClass(1)}`}
+            >
+              <div className="space-y-3 max-w-2xl">
+                <p className="text-xs font-medium tracking-wide text-[#A9DFBE]">
+                  {hc.hadithEyebrow} <span aria-hidden="true" className="text-white/40 mx-1">·</span> {hc.hadithSource}
                 </p>
-                <p dir="rtl" className="font-arabic text-3xl sm:text-4xl text-start leading-[2] text-white">
+                <p dir="rtl" className="font-arabic text-3xl sm:text-4xl lg:text-[2.6rem] text-start leading-[1.95] text-white">
                   خَيْرُكُمْ مَنْ تَعَلَّمَ الْقُرْآنَ وَعَلَّمَهُ
                 </p>
-                <p className="text-xs italic text-white/75">{hc.hadithLatin}</p>
-                <p className="text-sm sm:text-base text-white/95 leading-relaxed">
+                <p className="text-xs sm:text-[13px] italic text-white/75">{hc.hadithLatin}</p>
+                <p className="text-sm sm:text-base text-white/92 leading-relaxed max-w-xl">
                   {hc.hadithTranslation}
                 </p>
               </div>
-              <div className="flex sm:flex-row lg:flex-col gap-2.5 shrink-0">
+              <div className="flex flex-wrap sm:flex-row lg:flex-col gap-2.5 shrink-0">
                 <button
+                  tabIndex={heroSlide === 1 ? 0 : -1}
                   onClick={() => setView('talim')}
-                  className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-white text-[#0F5132] px-4 py-2.5 text-xs font-semibold hover:bg-[#E8F1EC] transition-colors whitespace-nowrap"
+                  className="inline-flex items-center justify-center gap-2 rounded-xl bg-white text-[#0F5132] px-5 py-2.5 text-xs font-semibold hover:bg-[#E8F1EC] active:scale-[0.98] transition-all whitespace-nowrap shadow-sm"
                 >
                   <GraduationCap className="w-4 h-4" />
                   <span>{hc.hadithCta}</span>
                 </button>
                 <button
+                  tabIndex={heroSlide === 1 ? 0 : -1}
                   onClick={() => {
                     setIbadahTool('hadits');
                     setView('ibadah');
                   }}
-                  className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-white/15 text-white px-4 py-2.5 text-xs font-medium hover:bg-white/25 transition-colors whitespace-nowrap"
+                  className="inline-flex items-center justify-center gap-2 rounded-xl bg-white/12 ring-1 ring-inset ring-white/25 text-white px-5 py-2.5 text-xs font-medium hover:bg-white/20 active:scale-[0.98] transition-all whitespace-nowrap"
                 >
                   <Trophy className="w-4 h-4" />
                   <span>{hc.hadithSecondaryCta}</span>
                 </button>
               </div>
             </div>
-          )}
 
-          {/* Slide 3: Spotlight Fitur iqra+ */}
-          {heroSlide === 2 && (
-            <div className="space-y-4">
-              <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
-                <div className="space-y-1 max-w-2xl">
-                  <p className="text-xs font-medium text-[#8CE2C9]">{hc.spotlightEyebrow}</p>
-                  <h2 className="text-xl sm:text-2xl font-semibold tracking-tight leading-snug">
+            {/* Slide 3: Spotlight Fitur iqra+ (hairline editorial columns, zero nested boxes) */}
+            <div
+              aria-hidden={heroSlide !== 2}
+              className={`col-start-1 row-start-1 flex flex-col justify-center gap-5 transition-[opacity,transform,filter] duration-[650ms] carousel-ease will-change-transform ${getHeroPanelClass(2)}`}
+            >
+              <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+                <div className="space-y-1.5 max-w-2xl">
+                  <p className="text-xs font-medium tracking-wide text-[#8CE2C9]">{hc.spotlightEyebrow}</p>
+                  <h2 className="text-xl sm:text-2xl lg:text-[1.75rem] font-semibold tracking-tight leading-snug text-balance">
                     {hc.spotlightTitle}
                   </h2>
-                  <p className="text-xs sm:text-sm text-white/80">{hc.spotlightSub}</p>
+                  <p className="text-xs sm:text-sm text-white/80 leading-relaxed max-w-xl">
+                    {hc.spotlightSub}
+                  </p>
                 </div>
                 <button
+                  tabIndex={heroSlide === 2 ? 0 : -1}
                   onClick={() => setView('kelas')}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-white text-[#0F5132] px-4 py-2 text-xs font-semibold hover:bg-[#E8F1EC] transition-colors whitespace-nowrap shrink-0 self-start sm:self-auto"
+                  className="inline-flex items-center gap-2 rounded-xl bg-white text-[#0F5132] px-5 py-2.5 text-xs font-semibold hover:bg-[#E8F1EC] active:scale-[0.98] transition-all whitespace-nowrap shrink-0 self-start sm:self-auto shadow-sm"
                 >
                   <span>{hc.spotlightCta}</span>
-                  <ArrowRight className={`w-3.5 h-3.5 ${language === 'ar' ? 'rotate-180' : ''}`} />
+                  <ArrowRight className={`w-3.5 h-3.5 ${isRtl ? 'rotate-180' : ''}`} />
                 </button>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
-                {hc.spotlightItems.map((item) => (
-                  <div
-                    key={item.title}
-                    className="rounded-2xl bg-white/10 border border-white/15 p-3 space-y-1"
-                  >
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-x-6 gap-y-3.5 pt-4 border-t border-white/15 lg:divide-x rtl:lg:divide-x-reverse divide-white/12">
+                {hc.spotlightItems.map((item, i) => (
+                  <div key={item.title} className={`space-y-1 ${i > 0 ? 'lg:ps-5' : ''}`}>
                     <p className="text-xs font-semibold text-white">{item.title}</p>
-                    <p className="text-[11px] text-white/75 leading-relaxed">{item.desc}</p>
+                    <p className="text-[11.5px] text-white/75 leading-relaxed">{item.desc}</p>
                   </div>
                 ))}
               </div>
             </div>
-          )}
 
-          {/* Slide 4: Dukung Donasi Pengembangan iqra+ */}
-          {heroSlide === 3 && (
-            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-5">
-              <div className="space-y-2.5 max-w-2xl">
-                <p className="text-xs font-medium text-[#F0D594]">{hc.donateEyebrow}</p>
-                <h2 className="text-xl sm:text-2xl font-semibold tracking-tight leading-snug">
+            {/* Slide 4: Dukung Donasi Pengembangan iqra+ */}
+            <div
+              aria-hidden={heroSlide !== 3}
+              className={`col-start-1 row-start-1 flex flex-col lg:flex-row lg:items-center justify-between gap-6 transition-[opacity,transform,filter] duration-[650ms] carousel-ease will-change-transform ${getHeroPanelClass(3)}`}
+            >
+              <div className="space-y-3 max-w-2xl">
+                <p className="text-xs font-medium tracking-wide text-[#F0D594]">{hc.donateEyebrow}</p>
+                <h2 className="text-xl sm:text-2xl lg:text-[1.9rem] font-semibold tracking-tight leading-snug text-balance">
                   {hc.donateTitle}
                 </h2>
-                <p className="text-sm text-white/85 leading-relaxed">{hc.donateSub}</p>
-                <ul className="flex flex-wrap gap-x-4 gap-y-1.5 pt-1 text-xs text-white/90">
+                <p className="text-sm sm:text-[15px] text-white/84 leading-relaxed max-w-xl">
+                  {hc.donateSub}
+                </p>
+                <ul className="flex flex-wrap gap-x-5 gap-y-2 pt-1 text-xs text-white/90">
                   {hc.donatePoints.map((pt) => (
                     <li key={pt} className="inline-flex items-center gap-1.5">
                       <CheckCircle2 className="w-3.5 h-3.5 text-[#F0D594] shrink-0" />
@@ -620,60 +680,108 @@ export const HomeView: React.FC = () => {
                 </ul>
               </div>
               <button
+                tabIndex={heroSlide === 3 ? 0 : -1}
                 onClick={() => setDonationOpen(true)}
-                className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#F0D594] text-[#241B07] px-5 py-3 text-xs sm:text-sm font-semibold hover:bg-[#F5E1B1] transition-colors whitespace-nowrap shrink-0 self-start lg:self-center"
+                className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#F0D594] text-[#241B07] px-6 py-3 text-xs sm:text-sm font-semibold hover:bg-[#F5E1B1] active:scale-[0.98] transition-all whitespace-nowrap shrink-0 self-start lg:self-center shadow-sm"
               >
                 <Heart className="w-4 h-4" />
                 <span>{hc.donateCta}</span>
               </button>
             </div>
-          )}
 
-          {/* Slide 5: Perkembangan Terkini Aplikasi iqra+ */}
-          {heroSlide === 4 && (
-            <div className="space-y-4">
-              <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
-                <div className="space-y-1 max-w-2xl">
-                  <p className="text-xs font-medium text-[#9FD5DF]">{hc.updatesEyebrow}</p>
-                  <h2 className="text-xl sm:text-2xl font-semibold tracking-tight leading-snug">
+            {/* Slide 5: Perkembangan Terkini Aplikasi iqra+ (hairline editorial columns) */}
+            <div
+              aria-hidden={heroSlide !== 4}
+              className={`col-start-1 row-start-1 flex flex-col justify-center gap-5 transition-[opacity,transform,filter] duration-[650ms] carousel-ease will-change-transform ${getHeroPanelClass(4)}`}
+            >
+              <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+                <div className="space-y-1.5 max-w-2xl">
+                  <p className="text-xs font-medium tracking-wide text-[#9FD5DF]">{hc.updatesEyebrow}</p>
+                  <h2 className="text-xl sm:text-2xl lg:text-[1.75rem] font-semibold tracking-tight leading-snug text-balance">
                     {hc.updatesTitle}
                   </h2>
-                  <p className="text-xs sm:text-sm text-white/80">{hc.updatesSub}</p>
+                  <p className="text-xs sm:text-sm text-white/80 leading-relaxed max-w-xl">
+                    {hc.updatesSub}
+                  </p>
                 </div>
                 <button
-                  onClick={() => setView('kelas')}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-white text-[#0F5132] px-4 py-2 text-xs font-semibold hover:bg-[#E8F1EC] transition-colors whitespace-nowrap shrink-0 self-start sm:self-auto"
+                  tabIndex={heroSlide === 4 ? 0 : -1}
+                  onClick={() => setView('tadarus')}
+                  className="inline-flex items-center gap-2 rounded-xl bg-white text-[#0F5132] px-5 py-2.5 text-xs font-semibold hover:bg-[#E8F1EC] active:scale-[0.98] transition-all whitespace-nowrap shrink-0 self-start sm:self-auto shadow-sm"
                 >
                   <span>{hc.updatesCta}</span>
-                  <ArrowRight className={`w-3.5 h-3.5 ${language === 'ar' ? 'rotate-180' : ''}`} />
+                  <ArrowRight className={`w-3.5 h-3.5 ${isRtl ? 'rotate-180' : ''}`} />
                 </button>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
-                {hc.updates.map((u) => (
-                  <div
-                    key={u.label}
-                    className="rounded-2xl bg-white/10 border border-white/15 p-3 space-y-1"
-                  >
-                    <p className="text-[11px] font-semibold text-[#9FD5DF]">{u.label}</p>
-                    <p className="text-[11px] text-white/85 leading-relaxed">{u.detail}</p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-x-6 gap-y-3.5 pt-4 border-t border-white/15 lg:divide-x rtl:lg:divide-x-reverse divide-white/12">
+                {hc.updates.map((u, i) => (
+                  <div key={u.label} className={`space-y-1 ${i > 0 ? 'lg:ps-5' : ''}`}>
+                    <p className="text-xs font-semibold text-[#9FD5DF]">{u.label}</p>
+                    <p className="text-[11.5px] text-white/80 leading-relaxed">{u.detail}</p>
                   </div>
                 ))}
               </div>
             </div>
-          )}
+          </div>
 
-          {/* Slide Progress Dots */}
-          <div className="flex items-center gap-1.5 pt-1">
-            {Array.from({ length: HERO_SLIDE_COUNT }).map((_, idx) => (
+          {/* Unified Bottom Control Bar: Animated Progress Indicators + Subtle Navigation */}
+          <div className="flex items-center justify-between gap-4 pt-1">
+            <div className="flex items-center gap-0.5" role="tablist" aria-label="Slide navigation">
+              {Array.from({ length: HERO_SLIDE_COUNT }).map((_, idx) => {
+                const active = heroSlide === idx;
+                return (
+                  <button
+                    key={idx}
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => goHeroSlide(idx)}
+                    aria-label={hc.tabs[idx]}
+                    className="h-8 px-1 inline-flex items-center justify-center focus:outline-none focus-visible:ring-2 focus-visible:ring-white/60 rounded-full"
+                  >
+                    <span
+                      className={`relative block h-1.5 rounded-full overflow-hidden transition-[width,background-color] duration-500 carousel-ease ${
+                        active ? 'w-12 bg-white/25' : 'w-2.5 bg-white/30 hover:bg-white/55'
+                      }`}
+                    >
+                      {active && (
+                        <span
+                          key={`${heroSlide}-${heroAutoPlay}`}
+                          className="absolute inset-0 bg-white rounded-full origin-left rtl:origin-right animate-hero-progress"
+                          style={{
+                            animationDuration: `${HERO_SLIDE_MS}ms`,
+                            animationPlayState: heroAutoPlay && !heroHovering ? 'running' : 'paused',
+                          }}
+                        />
+                      )}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex items-center gap-1 shrink-0">
               <button
-                key={idx}
-                onClick={() => setHeroSlide(idx)}
-                aria-label={hc.tabs[idx]}
-                className={`h-1.5 rounded-full transition-all duration-300 ${
-                  heroSlide === idx ? 'w-8 bg-white' : 'w-2 bg-white/30 hover:bg-white/55'
-                }`}
-              />
-            ))}
+                onClick={() => stepHeroSlide(-1)}
+                aria-label={hc.prevAria}
+                className="w-8 h-8 rounded-full inline-flex items-center justify-center bg-white/10 hover:bg-white/22 text-white active:scale-95 transition-all"
+              >
+                <ChevronLeft className={`w-4 h-4 ${isRtl ? 'rotate-180' : ''}`} />
+              </button>
+              <button
+                onClick={() => setHeroAutoPlay((p) => !p)}
+                aria-label={heroAutoPlay ? hc.pauseAria : hc.playAria}
+                className="w-8 h-8 rounded-full inline-flex items-center justify-center bg-white/10 hover:bg-white/22 text-white active:scale-95 transition-all"
+              >
+                {heroAutoPlay ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+              </button>
+              <button
+                onClick={() => stepHeroSlide(1)}
+                aria-label={hc.nextAria}
+                className="w-8 h-8 rounded-full inline-flex items-center justify-center bg-white/10 hover:bg-white/22 text-white active:scale-95 transition-all"
+              >
+                <ChevronRight className={`w-4 h-4 ${isRtl ? 'rotate-180' : ''}`} />
+              </button>
+            </div>
           </div>
         </div>
       </section>
@@ -836,9 +944,16 @@ export const HomeView: React.FC = () => {
             </div>
           </div>
 
-          {/* Slide Body */}
-          {activeSlide === 0 ? (
-            <div className="space-y-4 transition-opacity duration-300">
+          {/* Stacked Slide Body with Smooth Directional Transition */}
+          <div className="grid items-center">
+            <div
+              aria-hidden={activeSlide !== 0}
+              className={`col-start-1 row-start-1 space-y-4 transition-[opacity,transform] duration-500 carousel-ease ${
+                activeSlide === 0
+                  ? 'opacity-100 translate-x-0 pointer-events-auto z-10'
+                  : `opacity-0 ${isRtl ? 'translate-x-5' : '-translate-x-5'} pointer-events-none z-0`
+              }`}
+            >
               <div className="flex items-center justify-between text-xs text-[#5E6E66] dark:text-[#8FA097]">
                 <span className="font-medium text-[#0F5132] dark:text-[#7BC49A]">{d.dailyVerseTab}</span>
                 <span>QS. {dailyVerse.surahName} : {dailyVerse.ayahNumber}</span>
@@ -853,13 +968,21 @@ export const HomeView: React.FC = () => {
                 &ldquo;{dailyVerse.translation}&rdquo;
               </p>
             </div>
-          ) : (
-            <div className="space-y-3.5 transition-opacity duration-300">
+
+            <div
+              aria-hidden={activeSlide !== 1}
+              className={`col-start-1 row-start-1 space-y-3.5 transition-[opacity,transform] duration-500 carousel-ease ${
+                activeSlide === 1
+                  ? 'opacity-100 translate-x-0 pointer-events-auto z-10'
+                  : `opacity-0 ${isRtl ? '-translate-x-5' : 'translate-x-5'} pointer-events-none z-0`
+              }`}
+            >
               <div className="flex items-center justify-between gap-2 text-xs text-[#5E6E66] dark:text-[#8FA097]">
                 <span className="font-medium text-[#0F5132] dark:text-[#7BC49A]">
                   {dailyDoa.category} · {dailyDoa.title}
                 </span>
                 <button
+                  tabIndex={activeSlide === 1 ? 0 : -1}
                   onClick={copyDoa}
                   aria-label={d.copyDoaAria}
                   className="p-1.5 rounded-lg text-[#5E6E66] hover:bg-black/5 dark:hover:bg-white/5 shrink-0"
@@ -877,23 +1000,41 @@ export const HomeView: React.FC = () => {
                 &ldquo;{dailyDoa.translation}&rdquo;
               </p>
             </div>
-          )}
+          </div>
 
-          {/* Slide Footer: Dots + Action Link */}
+          {/* Slide Footer: Progress Indicators + Action Link */}
           <div className="pt-4 border-t border-[#ECEFEC] dark:border-[#1E2823] flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
-              {[0, 1].map((idx) => (
-                <button
-                  key={idx}
-                  onClick={() => setActiveSlide(idx as 0 | 1)}
-                  aria-label={idx === 0 ? d.dailyVerseTab : d.dailyDoaTab}
-                  className={`h-1.5 rounded-full transition-all ${
-                    activeSlide === idx
-                      ? 'w-6 bg-[#0F5132] dark:bg-[#7BC49A]'
-                      : 'w-2 bg-[#CBD4CE] dark:bg-[#2F3D36]'
-                  }`}
-                />
-              ))}
+            <div className="flex items-center gap-0.5">
+              {[0, 1].map((idx) => {
+                const active = activeSlide === idx;
+                return (
+                  <button
+                    key={idx}
+                    onClick={() => setActiveSlide(idx as 0 | 1)}
+                    aria-label={idx === 0 ? d.dailyVerseTab : d.dailyDoaTab}
+                    className="h-8 px-1 inline-flex items-center justify-center rounded-full focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0F5132]/40"
+                  >
+                    <span
+                      className={`relative block h-1.5 rounded-full overflow-hidden transition-[width,background-color] duration-500 carousel-ease ${
+                        active
+                          ? 'w-10 bg-[#0F5132]/20 dark:bg-[#7BC49A]/25'
+                          : 'w-2 bg-[#CBD4CE] dark:bg-[#2F3D36] hover:bg-[#9FB0A5]'
+                      }`}
+                    >
+                      {active && (
+                        <span
+                          key={`${activeSlide}-${autoPlay}`}
+                          className="absolute inset-0 bg-[#0F5132] dark:bg-[#7BC49A] rounded-full origin-left rtl:origin-right animate-hero-progress"
+                          style={{
+                            animationDuration: '7000ms',
+                            animationPlayState: autoPlay && !isHoveringSlider ? 'running' : 'paused',
+                          }}
+                        />
+                      )}
+                    </span>
+                  </button>
+                );
+              })}
             </div>
 
             {activeSlide === 0 ? (

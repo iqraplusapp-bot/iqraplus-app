@@ -47,6 +47,7 @@ import { KelasView } from './components/KelasView';
 import { FloatingUstadzChat } from './components/FloatingUstadzChat';
 import { IbadahView } from './components/IbadahView';
 import { SettingsView } from './components/SettingsView';
+import { AuthModal } from './components/AuthModal';
 import { getHijriDisplay } from './lib/prayerTimes';
 import { LANGUAGE_OPTIONS, STRINGS } from './lib/i18n';
 
@@ -66,7 +67,7 @@ const AppShell: React.FC = () => {
     ibadahTool,
     setIbadahTool,
     user,
-    signInWithGoogle,
+    openAuthModal,
     darkMode,
     toggleDarkMode,
     language,
@@ -493,7 +494,7 @@ const AppShell: React.FC = () => {
               </div>
 
               <button
-                onClick={() => (user ? setView('settings') : signInWithGoogle())}
+                onClick={() => (user ? setView('settings') : openAuthModal('signin'))}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0F5132] text-white text-xs font-medium hover:bg-[#0B3E26] transition-colors whitespace-nowrap shrink-0"
               >
                 <User className="w-3.5 h-3.5" />
@@ -557,6 +558,9 @@ const AppShell: React.FC = () => {
 
       {/* Offline Status Indicator */}
       <OfflineIndicator />
+
+      {/* Sign In / Sign Up Modal */}
+      <AuthModal />
 
       {/* Toast Feedback */}
       {toast && (

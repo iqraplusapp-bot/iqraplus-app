@@ -726,6 +726,64 @@ export const TadarusView: React.FC = () => {
               </div>
             </div>
 
+            {/* Sticky Top Mic + Waveform + AI Tahsin Action Bar */}
+            <div className="sticky top-16 z-10 rounded-2xl border border-[#DCE3DD] dark:border-[#24302A] bg-white/95 dark:bg-[#131A17]/95 backdrop-blur-md shadow-xs px-4 py-3 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  {!recording ? (
+                    <button
+                      onClick={startLiveRecording}
+                      className="inline-flex items-center gap-2 rounded-xl bg-[#0F5132] px-4 py-2.5 text-xs sm:text-sm font-semibold text-white hover:bg-[#0B3E26] transition-colors shadow-sm"
+                    >
+                      <Mic className="w-4 h-4" />
+                      <span>Mulai Baca Live</span>
+                    </button>
+                  ) : (
+                    <button
+                      onClick={stopRecording}
+                      className="inline-flex items-center gap-2 rounded-xl bg-rose-600 px-4 py-2.5 text-xs sm:text-sm font-semibold text-white hover:bg-rose-700 transition-colors shadow-sm"
+                    >
+                      <Square className="w-4 h-4 fill-current" />
+                      <span>Hentikan ({`00:${String(elapsedSeconds).padStart(2, '0')}`})</span>
+                    </button>
+                  )}
+
+                  <button
+                    onClick={runAiTahsin}
+                    disabled={analyzing || (!audioBase64 && !recitedText.trim() && !finalTranscript.trim())}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-[#0F5132] dark:border-[#4E9F72] px-3.5 py-2.5 text-xs sm:text-sm font-semibold text-[#0F5132] dark:text-[#8AD1A8] hover:bg-[#0F5132]/8 disabled:opacity-45 transition-colors"
+                  >
+                    {analyzing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
+                    <span>Evaluasi AI Tahsin</span>
+                  </button>
+                </div>
+
+                {/* Real-time Audio Waveform */}
+                <div className="flex items-center gap-1 h-8 px-2.5 rounded-xl bg-[#F3F6F4] dark:bg-[#19221E] shrink-0">
+                  {waveLevels.map((lvl, i) => (
+                    <span
+                      key={i}
+                      style={{ height: `${Math.max(18, recording ? lvl : 18)}%` }}
+                      className={`w-1 rounded-full transition-all duration-100 ${
+                        recording ? 'bg-[#0F5132] dark:bg-[#7BC49A]' : 'bg-[#BAC6BE] dark:bg-[#314139]'
+                      }`}
+                    />
+                  ))}
+                </div>
+              </div>
+
+              {recording && (
+                <div className="rounded-xl bg-[#F4F7F4] dark:bg-[#19221E] px-3 py-2 flex items-center justify-between gap-3">
+                  <p className="text-[11px] font-semibold text-[#0F5132] dark:text-[#7BC49A] shrink-0">
+                    Mendengarkan...
+                  </p>
+                  <p dir="rtl" className="font-arabic text-base sm:text-lg text-start text-[#17211C] dark:text-[#EEF2EE] truncate">
+                    {liveTranscript || (sttSupported ? 'Silakan mulai membaca...' : 'Audio sedang direkam untuk evaluasi AI Tahsin...')}
+                  </p>
+                </div>
+              )}
+            </div>
+
             {/* Interactive Auto-Follow Mushaf Canvas */}
             <div className="rounded-3xl border border-[#DCE3DD] dark:border-[#24302A] bg-[#FFFEFA] dark:bg-[#131A17] p-5 sm:p-7 space-y-5">
               {/* Passage Header */}
@@ -866,61 +924,16 @@ export const TadarusView: React.FC = () => {
               )}
             </div>
 
-            {/* Live Mic + Waveform + Deep AI Analysis Bar */}
+            {/* Recording Playback, Transcript & Deep AI Analysis Card */}
             <div className="rounded-3xl border border-[#DCE3DD] dark:border-[#24302A] bg-white dark:bg-[#131A17] p-5 space-y-4">
-              {/* Live Waveform Visualizer */}
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                <div className="flex items-center gap-3">
-                  {!recording ? (
-                    <button
-                      onClick={startLiveRecording}
-                      className="inline-flex items-center gap-2 rounded-2xl bg-[#0F5132] px-5 py-3 text-sm font-semibold text-white hover:bg-[#0B3E26] transition-colors shadow-sm"
-                    >
-                      <Mic className="w-4 h-4" />
-                      <span>Mulai Baca Live</span>
-                    </button>
-                  ) : (
-                    <button
-                      onClick={stopRecording}
-                      className="inline-flex items-center gap-2 rounded-2xl bg-rose-600 px-5 py-3 text-sm font-semibold text-white hover:bg-rose-700 transition-colors shadow-sm"
-                    >
-                      <Square className="w-4 h-4 fill-current" />
-                      <span>Hentikan ({`00:${String(elapsedSeconds).padStart(2, '0')}`})</span>
-                    </button>
-                  )}
-
-                  <button
-                    onClick={runAiTahsin}
-                    disabled={analyzing || (!audioBase64 && !recitedText.trim() && !finalTranscript.trim())}
-                    className="inline-flex items-center gap-2 rounded-2xl border border-[#0F5132] dark:border-[#4E9F72] px-4 py-3 text-xs sm:text-sm font-semibold text-[#0F5132] dark:text-[#8AD1A8] hover:bg-[#0F5132]/8 disabled:opacity-45 transition-colors"
-                  >
-                    {analyzing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
-                    <span>Evaluasi AI Tahsin</span>
-                  </button>
-                </div>
-
-                {/* Real-time Audio Waveform */}
-                <div className="flex items-center gap-1 h-9 px-3 rounded-xl bg-[#F3F6F4] dark:bg-[#19221E] shrink-0">
-                  {waveLevels.map((lvl, i) => (
-                    <span
-                      key={i}
-                      style={{ height: `${Math.max(18, recording ? lvl : 18)}%` }}
-                      className={`w-1 rounded-full transition-all duration-100 ${
-                        recording ? 'bg-[#0F5132] dark:bg-[#7BC49A]' : 'bg-[#BAC6BE] dark:bg-[#314139]'
-                      }`}
-                    />
-                  ))}
-                </div>
-              </div>
-
-              {/* Live STT Transcript Banner */}
-              {(recording || liveTranscript) && (
+              {/* Last STT Transcript Banner (live version shown in sticky bar above) */}
+              {!recording && liveTranscript && (
                 <div className="rounded-2xl bg-[#F4F7F4] dark:bg-[#19221E] px-4 py-3 space-y-1">
                   <p className="text-[11px] font-semibold text-[#0F5132] dark:text-[#7BC49A]">
-                    {recording ? 'Mendengarkan & menandai warna otomatis...' : 'Transkripsi Bacaan Terakhir'}
+                    Transkripsi Bacaan Terakhir
                   </p>
                   <p dir="rtl" className="font-arabic text-xl text-start text-[#17211C] dark:text-[#EEF2EE] min-h-[28px]">
-                    {liveTranscript || (sttSupported ? 'Silakan mulai membaca...' : 'Audio sedang direkam untuk evaluasi AI Tahsin...')}
+                    {liveTranscript}
                   </p>
                 </div>
               )}

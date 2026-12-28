@@ -1,5 +1,15 @@
 import React, { createContext, useContext, useEffect, useState, useCallback, useRef, type ReactNode } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import {
+  createUserWithEmailAndPassword,
+  onAuthStateChanged,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  signOut,
+  updateProfile,
+  type User,
+} from 'firebase/auth';
 import {
   collection,
   doc,
@@ -185,7 +195,21 @@ interface AppContextValue {
   prayerSchedule: PrayerSchedule | null;
   authReady: boolean;
   user: User | null;
+  authModalOpen: boolean;
+  authModalMode: 'signin' | 'signup';
+  openAuthModal: (mode?: 'signin' | 'signup') => void;
+  closeAuthModal: () => void;
   signInWithGoogle: () => Promise<void>;
+  signInWithEmail: (email: string, password: string) => Promise<{ ok: boolean; errorCode?: string; message?: string }>;
+  signUpWithEmail: (
+    displayName: string,
+    email: string,
+    password: string,
+    role: AccountRole
+  ) => Promise<{ ok: boolean; errorCode?: string; message?: string }>;
+  sendPasswordReset: (email: string) => Promise<{ ok: boolean; errorCode?: string; message?: string }>;
+  resendVerificationEmail: () => Promise<void>;
+  refreshUserVerification: () => Promise<boolean>;
   signOutUser: () => Promise<void>;
   xp: number;
   streakDays: number;
@@ -287,6 +311,9 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
+  const [, setAuthRevision] = useState(0);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authModalMode, setAuthModalMode] = useState<'signin' | 'signup'>('signin');
 
   const [xp, setXp] = useState<number>(() => Number(localCache.xp ?? 40));
   const [streakDays, setStreakDays] = useState<number>(() => Number(localCache.streakDays ?? 1));
@@ -440,7 +467,44 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     testFirestoreConnection();
   }, []);
 
-  // Auth listener & profile initialization (runs once on mount — no city re-subscribe)
+  const ensureUserProfile = useCallback(async (u: User) => {
+    if (!u.emailVerified) return;
+    try {
+      const userRef = doc(db, 'users', u.uid);
+      const snap = await getDoc(userRef);
+      const currentCity = cityRef.current;
+      if (!snap.exists()) {
+        await setDoc(userRef, {
+          uid: u.uid,
+          displayName: (u.displayName || 'Pembelajar iqra+').slice(0, 100),
+          ...(u.email ? { email: u.email.slice(0, 180) } : {}),
+          xp: 40,
+          streakDays: 1,
+          hearts: 5,
+          language: 'id',
+          city: currentCity.name,
+          cityLat: currentCity.lat,
+          cityLng: currentCity.lng,
+          lastReadSurah: 1,
+          lastReadAyah: 1,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        const existing = snap.data();
+        if (existing.language !== 'id' && existing.language !== 'en' && existing.language !== 'ar') {
+          await updateDoc(userRef, {
+            language: 'id',
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+    } catch (err) {
+      console.warn('Inisialisasi profil Firestore tertunda:', err);
+    }
+  }, []);
+
+  // Auth listener & profile initialization (runs once on mount — auto-restores session straight to dashboard)
   useEffect(() => {
     let active = true;
     const unsub = onAuthStateChanged(auth, async (u) => {
@@ -458,53 +522,20 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         // Proceed gracefully if offline and using cached auth session
       }
 
-      if (u.emailVerified) {
-        try {
-          const userRef = doc(db, 'users', u.uid);
-          const snap = await getDoc(userRef);
-          const currentCity = cityRef.current;
-          if (!snap.exists()) {
-            await setDoc(userRef, {
-              uid: u.uid,
-              displayName: (u.displayName || 'Pembelajar iqra+').slice(0, 100),
-              ...(u.email ? { email: u.email.slice(0, 180) } : {}),
-              xp: 40,
-              streakDays: 1,
-              hearts: 5,
-              language: 'id',
-              city: currentCity.name,
-              cityLat: currentCity.lat,
-              cityLng: currentCity.lng,
-              lastReadSurah: 1,
-              lastReadAyah: 1,
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            });
-          } else {
-            const existing = snap.data();
-            // Migrate any legacy 'ms' language value so future profile updates satisfy rules
-            if (existing.language !== 'id' && existing.language !== 'en' && existing.language !== 'ar') {
-              await updateDoc(userRef, {
-                language: 'id',
-                updatedAt: serverTimestamp(),
-              });
-            }
-          }
-        } catch (err) {
-          console.warn('Inisialisasi profil Firestore tertunda:', err);
-        }
-      }
+      await ensureUserProfile(u);
 
       if (active) {
         setUser(u);
         setAuthReady(true);
+        // Never trap an already-authenticated session behind the login modal
+        setAuthModalOpen(false);
       }
     });
     return () => {
       active = false;
       unsub();
     };
-  }, []);
+  }, [ensureUserProfile]);
 
   // Real-time Firestore listeners (strictly gated on authReady && uid)
   const uid = user?.uid;
@@ -853,30 +884,181 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     };
   }, [authReady, uid]);
 
+  const openAuthModal = useCallback(
+    (mode: 'signin' | 'signup' = 'signin') => {
+      // If already signed in, go straight to the dashboard without prompting login again
+      if (auth.currentUser) {
+        setAuthModalOpen(false);
+        setView('home');
+        return;
+      }
+      setAuthModalMode(mode);
+      setAuthModalOpen(true);
+    },
+    []
+  );
+
+  const closeAuthModal = useCallback(() => {
+    setAuthModalOpen(false);
+  }, []);
+
+  const formatAuthError = (err: unknown): { code: string; message: string } => {
+    const code = (err as { code?: string })?.code ?? '';
+    switch (code) {
+      case 'auth/email-already-in-use':
+        return { code, message: 'Email ini sudah terdaftar. Silakan masuk menggunakan tab Masuk.' };
+      case 'auth/invalid-email':
+        return { code, message: 'Format alamat email tidak valid.' };
+      case 'auth/weak-password':
+        return { code, message: 'Kata sandi minimal 6 karakter. Gunakan kombinasi huruf dan angka.' };
+      case 'auth/user-not-found':
+      case 'auth/wrong-password':
+      case 'auth/invalid-credential':
+        return { code, message: 'Email atau kata sandi tidak cocok. Belum punya akun? Silakan daftar.' };
+      case 'auth/too-many-requests':
+        return { code, message: 'Terlalu banyak percobaan. Silakan tunggu sebentar lalu coba lagi.' };
+      case 'auth/operation-not-allowed':
+        return {
+          code,
+          message:
+            'Metode Email/Kata Sandi belum diaktifkan di Firebase Console (Authentication → Sign-in method → Email/Password).',
+        };
+      case 'auth/network-request-failed':
+        return { code, message: 'Koneksi jaringan terputus. Periksa internet Anda lalu coba lagi.' };
+      case 'auth/permission-denied-on-the-service':
+        return {
+          code,
+          message:
+            'Layanan Identity Toolkit API ditolak (403) pada proyek Firebase. Aktifkan Identity Toolkit API & izinkan API key di Google Cloud Console.',
+        };
+      case 'auth/unauthorized-domain':
+        return { code, message: 'Domain ini belum diizinkan di Firebase Authentication → Authorized domains.' };
+      case 'auth/popup-blocked':
+        return { code, message: 'Popup login diblokir browser. Izinkan popup untuk situs ini lalu coba lagi.' };
+      case 'auth/popup-closed-by-user':
+        return { code, message: 'Login dibatalkan.' };
+      default:
+        return { code, message: err instanceof Error ? err.message : 'Terjadi kendala saat autentikasi.' };
+    }
+  };
+
   const signInWithGoogle = async () => {
     try {
       const cred = await signInWithPopup(auth, googleProvider);
+      setAuthModalOpen(false);
+      setView('home');
       if (!cred.user.emailVerified) {
         showToast('Akun masuk, namun email belum terverifikasi untuk sinkronisasi cloud.');
       } else {
-        showToast('Berhasil masuk. Data disinkronkan ke Firestore.');
+        showToast('Berhasil masuk. Selamat datang di dashboard iqra+.');
       }
     } catch (err: unknown) {
-      const code = (err as { code?: string })?.code ?? '';
-      let msg = err instanceof Error ? err.message : 'Gagal masuk dengan Google.';
-      if (code === 'auth/permission-denied-on-the-service') {
-        msg = 'Layanan Identity Toolkit API ditolak (403) pada proyek Firebase. Aktifkan Identity Toolkit API & izinkan API key di Google Cloud Console.';
-      } else if (code === 'auth/unauthorized-domain') {
-        msg = 'Domain ini belum diizinkan di Firebase Authentication → Authorized domains.';
-      } else if (code === 'auth/popup-blocked') {
-        msg = 'Popup login diblokir browser. Izinkan popup untuk situs ini lalu coba lagi.';
-      } else if (code === 'auth/popup-closed-by-user') {
-        msg = 'Login dibatalkan.';
-      } else if (code === 'auth/operation-not-allowed') {
-        msg = 'Metode login Google belum diaktifkan di Firebase Console.';
-      }
+      const { code, message } = formatAuthError(err);
       console.error('Google Sign-In Error:', code, err);
-      showToast(msg);
+      showToast(message);
+    }
+  };
+
+  const signInWithEmail = async (email: string, password: string) => {
+    try {
+      const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
+      await ensureUserProfile(cred.user);
+      setUser(cred.user);
+      setAuthModalOpen(false);
+      setView('home');
+      if (!cred.user.emailVerified) {
+        showToast('Berhasil masuk. Verifikasi email Anda di Pengaturan untuk sinkronisasi cloud.');
+      } else {
+        showToast('Berhasil masuk. Selamat datang kembali di iqra+.');
+      }
+      return { ok: true };
+    } catch (err: unknown) {
+      const { code, message } = formatAuthError(err);
+      return { ok: false, errorCode: code, message };
+    }
+  };
+
+  const signUpWithEmail = async (
+    displayName: string,
+    email: string,
+    password: string,
+    role: AccountRole
+  ) => {
+    const cleanName = displayName.trim().slice(0, 100);
+    const cleanEmail = email.trim();
+    if (cleanName.length < 2) {
+      return { ok: false, message: 'Nama lengkap minimal 2 karakter.' };
+    }
+    try {
+      const cred = await createUserWithEmailAndPassword(auth, cleanEmail, password);
+      await updateProfile(cred.user, { displayName: cleanName });
+      setActiveRoleState(role);
+      try {
+        localStorage.setItem('iqraplus_role_v1', role);
+      } catch {
+        // ignore storage errors
+      }
+      try {
+        await sendEmailVerification(cred.user);
+      } catch {
+        // non-blocking if rate-limited
+      }
+      setUser(auth.currentUser ?? cred.user);
+      setAuthRevision((n) => n + 1);
+      setAuthModalOpen(false);
+      setView('home');
+      showToast('Akun berhasil dibuat! Cek email Anda untuk verifikasi sinkronisasi cloud.');
+      return { ok: true };
+    } catch (err: unknown) {
+      const { code, message } = formatAuthError(err);
+      return { ok: false, errorCode: code, message };
+    }
+  };
+
+  const sendPasswordReset = async (email: string) => {
+    const cleanEmail = email.trim();
+    if (!cleanEmail) {
+      return { ok: false, message: 'Masukkan alamat email terlebih dahulu.' };
+    }
+    try {
+      await sendPasswordResetEmail(auth, cleanEmail);
+      showToast('Tautan reset kata sandi telah dikirim ke email Anda.');
+      return { ok: true };
+    } catch (err: unknown) {
+      const { code, message } = formatAuthError(err);
+      return { ok: false, errorCode: code, message };
+    }
+  };
+
+  const resendVerificationEmail = async () => {
+    if (!auth.currentUser) return;
+    try {
+      await sendEmailVerification(auth.currentUser);
+      showToast('Email verifikasi telah dikirim ulang. Cek kotak masuk atau folder spam.');
+    } catch (err: unknown) {
+      const { message } = formatAuthError(err);
+      showToast(message);
+    }
+  };
+
+  const refreshUserVerification = async (): Promise<boolean> => {
+    if (!auth.currentUser) return false;
+    try {
+      await auth.currentUser.reload();
+      await auth.currentUser.getIdToken(true);
+      const refreshed = auth.currentUser;
+      setUser(refreshed);
+      setAuthRevision((n) => n + 1);
+      if (refreshed?.emailVerified) {
+        await ensureUserProfile(refreshed);
+        showToast('Email terverifikasi! Sinkronisasi cloud Firestore aktif.');
+        return true;
+      }
+      showToast('Email belum terverifikasi. Silakan klik tautan di email Anda terlebih dahulu.');
+      return false;
+    } catch {
+      showToast('Gagal memeriksa status verifikasi. Coba beberapa saat lagi.');
+      return false;
     }
   };
 
@@ -1645,7 +1827,16 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         prayerSchedule,
         authReady,
         user,
+        authModalOpen,
+        authModalMode,
+        openAuthModal,
+        closeAuthModal,
         signInWithGoogle,
+        signInWithEmail,
+        signUpWithEmail,
+        sendPasswordReset,
+        resendVerificationEmail,
+        refreshUserVerification,
         signOutUser,
         xp,
         streakDays,
