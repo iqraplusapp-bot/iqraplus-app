@@ -9,9 +9,9 @@ Platform PWA pembelajaran Al-Qur'an interaktif berbahasa Indonesia (mendukung Ba
 - **Ta'lim (`TalimView`)** — Pembelajaran membaca Al-Qur'an multi-metode interaktif dengan latihan pengucapan, audio contoh, dan umpan balik bacaan.
 - **Tadarus (`TadarusView`)** — Pembacaan Al-Qur'an dengan panel Tahsin AI terpadu (`UnifiedTahsinPanel`), penomoran ayat angka Arab, dan pelacakan bacaan.
 - **Tahfidz & Murojaah (`TahfidzView`)** — Tampilan hafalan per ayat, per surah, maupun per halaman disertai umpan balik Tahsin AI.
-- **Tafhim (`TafhimView`)** — Eksplorasi 30 juz dengan tafsir, kosakata kunci, akar kata, serta pertanyaan renungan melalui Gemini AI.
+- **Tafhim (`TafhimView`)** — Eksplorasi 30 juz dengan tafsir, kosakata kunci, akar kata, serta pertanyaan renungan melalui **OpenRouter Free**.
 - **Tadabbur (`TadabburView`)** — Jurnal refleksi ayat pribadi yang tersimpan di Cloud Firestore.
-- **AI Ustadz (`UstadzView` & `FloatingUstadzChat`)** — Tanya jawab Islami interaktif dengan rujukan dan catatan adab.
+- **AI Ustadz (`UstadzView` & `FloatingUstadzChat`)** — Tanya jawab Islami berbasis **RAG** (Quran Foundation API, Tafsir Kemenag RI `equran.id`, opsional Kalimat.dev & Islamic.app) dengan **OpenRouter Free**, rujukan terverifikasi, dan catatan adab.
 - **Kelas & Peran Pengguna (`KelasView`, `AppContext`)** — Dukungan peran `santri`, `guru`, `institusi`, dan `orangtua` dengan autentikasi Firebase (Sign Up & Sign In dengan sesi persisten).
 - **Panduan Ibadah (`IbadahView`)** — Jadwal sholat (`prayerTimes.ts`), penjelasan hadits, serta panduan ibadah harian.
 - **PWA & Offline-Ready (`vite-plugin-pwa`)** — Dapat dipasang di perangkat mobile/desktop dengan caching aset, font, dan API Islami.
@@ -22,10 +22,10 @@ Platform PWA pembelajaran Al-Qur'an interaktif berbahasa Indonesia (mendukung Ba
 
 `UnifiedTahsinPanel` (`src/components/UnifiedTahsinPanel.tsx`) mengarahkan fitur **Ta'lim**, **Tadarus**, dan **Tahfidz** ke mesin Tahsin yang sesuai berdasarkan tier akun:
 
-1. **Gratis — Quran Lab TajweedFormer + Firebase AI Logic Tutor**
+1. **Gratis — Quran Lab TajweedFormer + AI Tutor (OpenRouter Free)**
    - Mesin pengenalan bacaan berjalan langsung di perangkat pengguna (offline setelah unduhan pertama) melalui `@quran-lab/tajweedformer` (`4.1.2`).
    - Penilaian pasca-bacaan dilakukan secara deterministik oleh `src/lib/tajweedEngine.ts` (mengikuti *documented calibration engine*, teruji terhadap vektor uji di `tests/fixtures/engine-vectors-v4.0.json`).
-   - **Firebase AI Logic (`src/lib/firebaseAiTutor.ts`)** bertindak khusus sebagai *tutor pedagogis* yang menjelaskan penandaan yang sudah dihitung oleh `tajweedEngine.ts` tanpa menilai ulang audio atau mengeluarkan hukum agama.
+   - **AI Tutor (`src/lib/firebaseAiTutor.ts` → `POST /api/ai/tutor`)** bertindak khusus sebagai *tutor pedagogis* berbasis **OpenRouter Free** (`openrouter/free`) yang menjelaskan penandaan yang sudah dihitung oleh `tajweedEngine.ts` tanpa menilai ulang audio atau mengeluarkan hukum agama.
    - Akses **Quran Lab TajweedFormer** tetap gratis untuk semua pengguna sesuai lisensi NPL-1.3.
 
 2. **Pro — Nabr Live (`wss://api.qurani.ai/v2`)**
@@ -41,8 +41,9 @@ Platform PWA pembelajaran Al-Qur'an interaktif berbahasa Indonesia (mendukung Ba
 - **Backend:** Express 4 (`server.ts`), WebSocket (`ws`), MessagePack (`@msgpack/msgpack`), `tsx`
 - **AI & Audio:**
   - `@quran-lab/tajweedformer` `4.1.2` (on-device)
-  - Firebase AI Logic (`firebase/ai`, `gemini-2.5-flash`)
-  - `@google/genai` (server-side Interactions API untuk `/api/ai/*`)
+  - **OpenRouter Free** (`openrouter/free` via `server/openrouter.ts`, server-side only, tanpa fallback berbayar)
+  - **Islamic RAG** (`server/islamicRag.ts`: Quran Foundation API `api.quran.com/api/v4`, Tafsir Kemenag RI `equran.id`, opsional `KALIMAT_API_KEY` & `ISLAMIC_APP_API_URL`)
+  - `@google/genai` (legacy khusus sintesis audio `POST /api/ai/tts`, dengan fallback `speechSynthesis` di browser)
   - Nabr WebSocket v2 proxy (`/api/nabr/ws`)
 - **Database & Auth:** Firebase Authentication & Cloud Firestore (`firebase` `13.5.1`)
 
@@ -57,13 +58,17 @@ Platform PWA pembelajaran Al-Qur'an interaktif berbahasa Indonesia (mendukung Ba
 ├── firebase-blueprint.json         # Skema Firestore blueprint
 ├── firestore.rules                 # Security rules Firestore
 ├── metadata.json                   # Metadata & izin perangkat aplikasi
+├── server/
+│   ├── openrouter.ts               # Klien server-side OpenRouter Free (timeout, 429, JSON parser)
+│   └── islamicRag.ts               # Retriever RAG Islami (Quran Foundation, Kemenag, Kalimat, Islamic.app)
 ├── server.ts                       # Server Express + proxy Nabr WS + route /api/ai/*
 ├── vite.config.ts                  # Konfigurasi Vite & PWA Workbox
 ├── public/                         # Ikon PWA dan aset statis
 ├── tests/
 │   ├── fixtures/
 │   │   └── engine-vectors-v4.0.json
-│   └── tajweedEngine.test.ts       # Pengujian vektor mesin TajweedEngine
+│   ├── tajweedEngine.test.ts       # Pengujian vektor mesin TajweedEngine
+│   └── openrouterRag.test.ts       # Pengujian unit OpenRouter Free & Islamic RAG
 └── src/
     ├── App.tsx                     # Shell aplikasi, navigasi & mode ?quranlab-sample
     ├── contexts/                   # State global, auth & tier langganan (AppContext)
@@ -72,14 +77,15 @@ Platform PWA pembelajaran Al-Qur'an interaktif berbahasa Indonesia (mendukung Ba
     ├── hooks/                      # Custom hooks
     └── lib/
         ├── firebase.ts             # Inisialisasi Firebase
-        ├── firebaseAiTutor.ts      # Tutor AI berbasis Firebase AI Logic SDK
+        ├── firebaseAiTutor.ts      # Wrapper client ke POST /api/ai/tutor (OpenRouter Free)
         ├── tajweedFormer.ts        # Wrapper client @quran-lab/tajweedformer
         ├── tajweedEngine.ts        # Engine umpan balik terkalibrasi (post-take)
         ├── nabrClient.ts           # Client browser WebSocket WAV 16 kHz untuk Nabr
         ├── quranApi.ts             # Integrasi data mushaf & tafsir
         ├── prayerTimes.ts          # Perhitungan jadwal sholat
         ├── tajwid.ts               # Utilitas tampilan hukum tajwid
-        ├── recitationMatcher.ts    # Utilitas pencocokan teks bacaan
+        ├── wordHighlight.ts        # Pemeta penanda kata resmi (TajweedFormer/Nabr)
+        ├── offlineDb.ts            # Penyimpanan IndexedDB untuk cache offline
         └── i18n.ts                 # Terjemahan ID / EN / AR
 ```
 
@@ -91,7 +97,14 @@ Salin `.env.example` ke `.env.local` (untuk pengembangan lokal) atau atur melalu
 
 | Variabel | Lokasi | Keterangan |
 |---|---|---|
-| `GEMINI_API_KEY` | Server / Secrets | Kunci API Gemini untuk route `/api/ai/*` (`tahsin`, `tafhim`, `tts`, `hadith-explain`, `ustadz`). |
+| `OPENROUTER_API_KEY` | Server / Secrets | Kunci API server-side untuk seluruh fitur AI teks generatif (`openrouter/free`). Tidak pernah diekspos ke frontend. |
+| `OPENROUTER_MODEL` | Server / Secrets | Opsional. Default dikunci ke `openrouter/free` (tanpa model berbayar). |
+| `QURAN_FOUNDATION_CLIENT_ID` | Server / Secrets | Opsional. Kredensial OAuth2 Quran Foundation (saat ini API publik `api.quran.com/api/v4` sudah aktif tanpa auth). |
+| `QURAN_FOUNDATION_CLIENT_SECRET` | Server / Secrets | Opsional. Pasangan secret untuk Quran Foundation API. |
+| `KALIMAT_API_KEY` | Server / Secrets | Opsional. Mengaktifkan pencarian semantik Kalimat.dev di RAG AI Ustadz. |
+| `ISLAMIC_APP_API_URL` | Server / Secrets | Opsional. Endpoint HTTPS referensi tambahan Islamic.app untuk RAG AI Ustadz. |
+| `ISLAMIC_APP_API_KEY` | Server / Secrets | Opsional. Bearer token untuk `ISLAMIC_APP_API_URL`. |
+| `GEMINI_API_KEY` | Server / Secrets | Legacy, hanya digunakan oleh `POST /api/ai/tts` (browser otomatis fallback ke `speechSynthesis` jika tidak tersedia). |
 | `VITE_QURANLAB_KEY` | `.env.local` / Build env | Web SDK key Quran Lab berawalan `qlk_v1_...` (dikunci ke origin HTTPS). Jangan gunakan setup token (`qls_v1_...`) atau assistant token (`qla_v1_...`). |
 | `NABR_API_KEY` | Server / Secrets | Kunci API server-side untuk proxy WebSocket Nabr Pro (`/api/nabr/ws`). Tidak pernah diekspos ke browser. |
 | `NABR_WS_URL` | Server / Secrets | Opsional. Default: `wss://api.qurani.ai/v2`. |
@@ -126,6 +139,9 @@ npm run lint
 # Uji vektor mesin umpan balik Quran Lab TajweedEngine
 npx tsx tests/tajweedEngine.test.ts
 
+# Uji klien OpenRouter Free & retriever Islamic RAG
+npx tsx tests/openrouterRag.test.ts
+
 # Validasi aturan keamanan Firestore
 npx eslint firestore.rules
 ```
@@ -139,26 +155,30 @@ Untuk menguji klip sampel TajweedFormer tanpa mikrofon, buka URL HTTPS yang terd
 | Method | Endpoint | Fungsi |
 |---|---|---|
 | `GET` | `/api/health` | Status kesehatan server (`iqra+`). |
+| `GET` | `/api/ai/status` | Status konfigurasi OpenRouter Free, RAG, dan legacy TTS (boolean saja, tanpa secret). |
 | `GET` | `/api/nabr/status` | Status konfigurasi proxy Nabr (`configured`, `protocol: "wss-msgpack-v2"`). |
 | `WS` | `/api/nabr/ws` | Bridge WebSocket audio WAV ↔ MessagePack Nabr (memerlukan Firebase ID token & `subscriptionTier: "pro"`). |
-| `POST` | `/api/ai/tahsin` | Transkripsi & evaluasi bacaan berbasis Gemini API. |
-| `POST` | `/api/ai/tafhim` | Penjelasan kosakata, akar kata, hikmah, dan aksi harian ayat. |
-| `POST` | `/api/ai/tts` | Sintesis suara pelafalan Bahasa Arab (`audio/wav`). |
-| `POST` | `/api/ai/hadith-explain` | Penjelasan singkat hikmah hadits. |
-| `POST` | `/api/ai/ustadz` | Tanya jawab Islami terstruktur. |
+| `POST` | `/api/ai/tutor` | Penjelasan pedagogis hasil `tajweedEngine.ts` melalui OpenRouter Free (patuh NPL-1.3). |
+| `POST` | `/api/ai/tafhim` | Penjelasan kosakata, akar kata, hikmah, dan aksi harian ayat (OpenRouter Free). |
+| `POST` | `/api/ai/hadith-explain` | Penjelasan singkat hikmah hadits (OpenRouter Free). |
+| `POST` | `/api/ai/ustadz` | Tanya jawab Islami berbasis RAG + OpenRouter Free dengan sitasi terverifikasi. |
+| `POST` | `/api/ai/tts` | Legacy sintesis suara Arab via Gemini (`audio/wav`); frontend fallback ke browser `speechSynthesis`. |
 
 ---
 
-## Prasyarat Aktivasi Layanan Eksternal
+## Prasyarat Aktivasi Layanan Eksternal & Deployment
 
-- **Firebase AI Logic:** Aktifkan provider **Gemini Developer API** pada Firebase Console agar fitur AI Tutor (`firebaseAiTutor.ts`) dapat mengalirkan penjelasan pasca-bacaan.
+- **OpenRouter Free:** Tambahkan `OPENROUTER_API_KEY` pada **Settings > Secrets** atau environment server untuk mengaktifkan `/api/ai/ustadz`, `/api/ai/tutor`, `/api/ai/tafhim`, dan `/api/ai/hadith-explain`.
+- **Kalimat.dev / Islamic.app (Opsional):** Tambahkan `KALIMAT_API_KEY` atau `ISLAMIC_APP_API_URL` (HTTPS) untuk memperkaya rujukan RAG AI Ustadz. Pencarian Quran Foundation & Tafsir Kemenag RI bekerja otomatis tanpa kunci API.
+- **TTS Arab:** `openrouter/free` hanya mendukung teks; karena itu `POST /api/ai/tts` dipertahankan pada legacy Gemini dengan fallback otomatis ke Web Speech API (`speechSynthesis`) di browser.
 - **Akun Pro Nabr:** Set field `subscriptionTier: "pro"` pada dokumen `users/{uid}` melalui Firebase Console atau backend tepercaya (klien tidak dapat mengubah field ini).
 - **Quran Lab SDK:** Pastikan origin domain produksi terdaftar pada web key (`qlk_v1_...`) dan `VITE_QURANLAB_KEY` diset pada environment build produksi.
+- **Kompatibilitas Vercel:** Seluruh endpoint REST `/api/ai/*` bersifat stateless dan siap dijalankan di serverless function, namun proxy WebSocket stateful `WS /api/nabr/ws` memerlukan host Node.js persisten (mis. Cloud Run, Railway, atau Render).
 
 ---
 
 ## Catatan Kepatuhan & Keamanan
 
 - **Quran Lab (NPL-1.3):** Baca `AGENTS.md` sebelum mengubah integrasi Quran Lab SDK. Model berjalan di perangkat pengguna, fitur TajweedFormer tetap gratis, dan penilaian otomatis bukan hukum/fatwa agama.
-- **Keamanan Secret:** Semua secret server (`GEMINI_API_KEY`, `NABR_API_KEY`) hanya diakses di `server.ts`. Nilai token setup (`qls_v1_...`) dan asisten (`qla_v1_...`) tidak boleh masuk ke kode sumber atau bundle build klien.
+- **Keamanan Secret:** Semua secret server (`OPENROUTER_API_KEY`, `KALIMAT_API_KEY`, `ISLAMIC_APP_API_KEY`, `GEMINI_API_KEY`, `NABR_API_KEY`) hanya diakses di server (`server.ts`, `server/openrouter.ts`, `server/islamicRag.ts`). Nilai token setup (`qls_v1_...`) dan asisten (`qla_v1_...`) tidak boleh masuk ke kode sumber atau bundle build klien.
 - **Izin Browser:** Aplikasi memerlukan izin `microphone` (rekaman bacaan & Tahsin) dan `geolocation` (jadwal sholat akurat).

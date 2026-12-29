@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import {
   BookOpen,
   Building2,
@@ -37,19 +37,22 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { HomeView } from './components/HomeView';
-import { TalimView } from './components/TalimView';
-import { TadarusView } from './components/TadarusView';
-import { TahfidzView } from './components/TahfidzView';
-import { TafhimView } from './components/TafhimView';
-import { TadabburView } from './components/TadabburView';
-import { UstadzView } from './components/UstadzView';
-import { KelasView } from './components/KelasView';
 import { FloatingUstadzChat } from './components/FloatingUstadzChat';
-import { IbadahView } from './components/IbadahView';
-import { SettingsView } from './components/SettingsView';
 import { AuthModal } from './components/AuthModal';
-import { TajweedFormerPanel } from './components/TajweedFormerPanel';
 import { prefetchTajweedModel } from './lib/tajweedFormer';
+
+const TalimView = lazy(() => import('./components/TalimView').then((m) => ({ default: m.TalimView })));
+const TadarusView = lazy(() => import('./components/TadarusView').then((m) => ({ default: m.TadarusView })));
+const TahfidzView = lazy(() => import('./components/TahfidzView').then((m) => ({ default: m.TahfidzView })));
+const TafhimView = lazy(() => import('./components/TafhimView').then((m) => ({ default: m.TafhimView })));
+const TadabburView = lazy(() => import('./components/TadabburView').then((m) => ({ default: m.TadabburView })));
+const UstadzView = lazy(() => import('./components/UstadzView').then((m) => ({ default: m.UstadzView })));
+const KelasView = lazy(() => import('./components/KelasView').then((m) => ({ default: m.KelasView })));
+const IbadahView = lazy(() => import('./components/IbadahView').then((m) => ({ default: m.IbadahView })));
+const SettingsView = lazy(() => import('./components/SettingsView').then((m) => ({ default: m.SettingsView })));
+const TajweedFormerPanel = lazy(() =>
+  import('./components/TajweedFormerPanel').then((m) => ({ default: m.TajweedFormerPanel }))
+);
 import { getHijriDisplay } from './lib/prayerTimes';
 import { LANGUAGE_OPTIONS, STRINGS } from './lib/i18n';
 
@@ -512,21 +515,34 @@ const AppShell: React.FC = () => {
 
         {/* Scrollable Workspace */}
         <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 pt-6 pb-24 lg:pb-12">
-          {isQuranLabSampleQuery && (
-            <div className="mb-6">
-              <TajweedFormerPanel surahNumber={1} ayahNumber={1} autoRunSample />
-            </div>
-          )}
-          {view === 'home' && <HomeView />}
-          {view === 'talim' && <TalimView />}
-          {view === 'tadarus' && <TadarusView />}
-          {view === 'tahfidz' && <TahfidzView />}
-          {view === 'tafhim' && <TafhimView />}
-          {view === 'tadabbur' && <TadabburView />}
-          {view === 'ustadz' && <UstadzView />}
-          {view === 'kelas' && <KelasView />}
-          {view === 'ibadah' && <IbadahView />}
-          {view === 'settings' && <SettingsView />}
+          <Suspense
+            fallback={
+              <div className="space-y-4 animate-pulse" aria-busy="true">
+                <div className="h-8 w-56 rounded-xl bg-[#E3E9E4] dark:bg-[#1E2823]" />
+                <div className="h-44 rounded-3xl bg-[#E9EEEA] dark:bg-[#161F1B]" />
+                <div className="grid sm:grid-cols-2 gap-4">
+                  <div className="h-32 rounded-3xl bg-[#E9EEEA] dark:bg-[#161F1B]" />
+                  <div className="h-32 rounded-3xl bg-[#E9EEEA] dark:bg-[#161F1B]" />
+                </div>
+              </div>
+            }
+          >
+            {isQuranLabSampleQuery && (
+              <div className="mb-6">
+                <TajweedFormerPanel surahNumber={1} ayahNumber={1} autoRunSample />
+              </div>
+            )}
+            {view === 'home' && <HomeView />}
+            {view === 'talim' && <TalimView />}
+            {view === 'tadarus' && <TadarusView />}
+            {view === 'tahfidz' && <TahfidzView />}
+            {view === 'tafhim' && <TafhimView />}
+            {view === 'tadabbur' && <TadabburView />}
+            {view === 'ustadz' && <UstadzView />}
+            {view === 'kelas' && <KelasView />}
+            {view === 'ibadah' && <IbadahView />}
+            {view === 'settings' && <SettingsView />}
+          </Suspense>
         </main>
       </div>
 

@@ -1,14 +1,19 @@
 import React, { useEffect, useState } from 'react';
 import {
   ArrowRight,
+  Bell,
   BookOpen,
   Building2,
   Check,
   Copy,
   Crosshair,
+  Crown,
+  Download,
   Globe,
   GraduationCap,
+  HardDrive,
   Headphones,
+  Loader2,
   LogOut,
   Mail,
   MapPin,
@@ -17,6 +22,8 @@ import {
   Search,
   Smartphone,
   Sun,
+  Target,
+  Trash2,
   Type,
   User,
   UserCheck,
@@ -25,6 +32,12 @@ import {
 import { useApp, type AccountRole } from '../contexts/AppContext';
 import { CITIES, type CityPreset } from '../lib/prayerTimes';
 import { LANGUAGE_OPTIONS, STRINGS, type AppLanguage } from '../lib/i18n';
+import {
+  clearOfflineQuranCache,
+  downloadSurahPack,
+  getOfflineCacheStats,
+  type OfflineCacheStats,
+} from '../lib/quranApi';
 import { PWAInstallButton } from './PWAInstallButton';
 
 const READER_PREFS_KEY = 'iqraplus_reader_prefs_v1';
@@ -316,6 +329,13 @@ export const SettingsView: React.FC = () => {
     xp,
     streakDays,
     placementLevel,
+    isPro,
+    dailyPageTarget,
+    setDailyPageTarget,
+    reminderEnabled,
+    reminderTime,
+    setReminderConfig,
+    todayPagesRead,
     showToast,
   } = useApp();
 
@@ -338,6 +358,51 @@ export const SettingsView: React.FC = () => {
   const [searchResults, setSearchResults] = useState<NominatimItem[]>([]);
   const [searching, setSearching] = useState(false);
   const [searchMsg, setSearchMsg] = useState<string | null>(null);
+
+  // Offline Surah Pack Cache state (IndexedDB)
+  const [cacheStats, setCacheStats] = useState<OfflineCacheStats | null>(null);
+  const [downloadingPack, setDownloadingPack] = useState(false);
+  const [packProgress, setPackProgress] = useState<{ done: number; total: number; name: string } | null>(null);
+
+  useEffect(() => {
+    getOfflineCacheStats().then(setCacheStats).catch(() => {});
+  }, []);
+
+  const refreshCacheStats = () => {
+    getOfflineCacheStats().then(setCacheStats).catch(() => {});
+  };
+
+  const handleDownloadPack = async (label: string, surahNumbers: number[]) => {
+    if (downloadingPack) return;
+    setDownloadingPack(true);
+    setPackProgress({ done: 0, total: surahNumbers.length, name: '' });
+    const res = await downloadSurahPack(surahNumbers, (done, total, name) => {
+      setPackProgress({ done, total, name });
+    });
+    setDownloadingPack(false);
+    setPackProgress(null);
+    refreshCacheStats();
+    showToast(`${label}: ${res.ok} surah tersimpan offline${res.failed > 0 ? `, ${res.failed} gagal` : ''}.`);
+  };
+
+  const handleClearSurahCache = async () => {
+    await clearOfflineQuranCache();
+    refreshCacheStats();
+    showToast('Cache surah offline dibersihkan.');
+  };
+
+  const handleToggleReminder = async () => {
+    const next = !reminderEnabled;
+    if (next && typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'default') {
+      try {
+        await Notification.requestPermission();
+      } catch {
+        // ignore permission prompt errors
+      }
+    }
+    setReminderConfig(next, reminderTime);
+    showToast(next ? `Pengingat lokal aktif pukul ${reminderTime}.` : 'Pengingat lokal dinonaktifkan.');
+  };
 
   useEffect(() => {
     try {
@@ -977,7 +1042,220 @@ export const SettingsView: React.FC = () => {
         </div>
       </section>
 
-      {/* 5. Aplikasi PWA, Cache & Tentang iqra+ */}
+      {/* 5. Target Harian & Pengingat Belajar */}
+      <section className="rounded-3xl border border-[#DCE3DD] dark:border-[#24302A] bg-white dark:bg-[#131A17] p-5 sm:p-6 space-y-5">
+        <div className="flex items-center gap-3">
+          <span className="w-9 h-9 rounded-xl bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300 flex items-center justify-center shrink-0">
+            <Target className="w-4 h-4" />
+          </span>
+          <div>
+            <h2 className="text-base font-semibold text-[#17211C] dark:text-[#EEF2EE]">
+              Target Harian &amp; Pengingat Belajar
+            </h2>
+            <p className="text-xs text-[#5E6E66] dark:text-[#8FA097]">
+              Atur target halaman harian dan pengingat lokal browser untuk menjaga konsistensi streak.
+            </p>
+          </div>
+        </div>
+
+        <div className="grid sm:grid-cols-2 gap-4 items-center">
+          <div className="space-y-2">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-medium text-[#17211C] dark:text-[#EEF2EE]">Target halaman / hari</span>
+              <span className="font-mono font-semibold text-[#0F5132] dark:text-[#7BC49A] tabular-nums">
+                {dailyPageTarget} hlm (hari ini: {todayPagesRead.toFixed(1)})
+              </span>
+            </div>
+            <input
+              type="range"
+              min={0.5}
+              max={20}
+              step={0.5}
+              value={dailyPageTarget}
+              onChange={(e) => setDailyPageTarget(Number(e.target.value))}
+              className="w-full accent-[#0F5132]"
+            />
+          </div>
+
+          <div className="rounded-2xl bg-[#F4F7F4] dark:bg-[#19221E] p-3.5 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <Bell className="w-4 h-4 text-[#0F5132] dark:text-[#7BC49A] shrink-0" />
+              <div className="min-w-0">
+                <p className="text-xs font-semibold text-[#17211C] dark:text-[#EEF2EE]">Pengingat Harian Lokal</p>
+                <p className="text-[11px] text-[#5E6E66] dark:text-[#8FA097]">Disimpan di perangkat ini</p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <input
+                type="time"
+                value={reminderTime}
+                onChange={(e) => setReminderConfig(reminderEnabled, e.target.value)}
+                className="rounded-lg border border-[#CFD8D1] dark:border-[#2C3A33] bg-white dark:bg-[#0D1210] px-2 py-1 text-xs font-mono"
+              />
+              <button
+                role="switch"
+                aria-checked={reminderEnabled}
+                onClick={handleToggleReminder}
+                className={`w-10 h-5.5 rounded-full transition-colors p-0.5 shrink-0 ${
+                  reminderEnabled ? 'bg-[#0F5132]' : 'bg-[#CBD4CE] dark:bg-[#2F3D36]'
+                }`}
+              >
+                <span
+                  className={`block w-4.5 h-4.5 rounded-full bg-white shadow-xs transition-transform ${
+                    reminderEnabled ? 'translate-x-4.5 rtl:-translate-x-4.5' : 'translate-x-0'
+                  }`}
+                />
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* 6. Cache Surah Offline (IndexedDB) */}
+      <section className="rounded-3xl border border-[#DCE3DD] dark:border-[#24302A] bg-white dark:bg-[#131A17] p-5 sm:p-6 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <span className="w-9 h-9 rounded-xl bg-sky-50 text-sky-700 dark:bg-sky-950/60 dark:text-sky-300 flex items-center justify-center shrink-0">
+              <HardDrive className="w-4 h-4" />
+            </span>
+            <div>
+              <h2 className="text-base font-semibold text-[#17211C] dark:text-[#EEF2EE]">
+                Cache Surah Offline (IndexedDB)
+              </h2>
+              <p className="text-xs text-[#5E6E66] dark:text-[#8FA097]">
+                Unduh paket surah ke perangkat agar Tadarus, Tahfidz, dan Tafhim tetap lancar tanpa internet.
+              </p>
+            </div>
+          </div>
+
+          <button
+            onClick={handleClearSurahCache}
+            disabled={downloadingPack}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#CFD8D1] dark:border-[#2C3A33] text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 disabled:opacity-50"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            <span>Hapus Cache</span>
+          </button>
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-center">
+          <div className="rounded-2xl bg-[#F4F7F4] dark:bg-[#19221E] p-3">
+            <p className="text-[11px] text-[#5E6E66] dark:text-[#8FA097]">Surah di Cache</p>
+            <p className="font-mono text-lg font-semibold tabular-nums text-[#0F5132] dark:text-[#7BC49A]">
+              {cacheStats?.surahCount ?? 0}
+            </p>
+          </div>
+          <div className="rounded-2xl bg-[#F4F7F4] dark:bg-[#19221E] p-3">
+            <p className="text-[11px] text-[#5E6E66] dark:text-[#8FA097]">Tafsir</p>
+            <p className="font-mono text-lg font-semibold tabular-nums">{cacheStats?.tafsirCount ?? 0}</p>
+          </div>
+          <div className="rounded-2xl bg-[#F4F7F4] dark:bg-[#19221E] p-3">
+            <p className="text-[11px] text-[#5E6E66] dark:text-[#8FA097]">Halaman</p>
+            <p className="font-mono text-lg font-semibold tabular-nums">{cacheStats?.pageCount ?? 0}</p>
+          </div>
+          <div className="rounded-2xl bg-[#F4F7F4] dark:bg-[#19221E] p-3">
+            <p className="text-[11px] text-[#5E6E66] dark:text-[#8FA097]">Bawaan</p>
+            <p className="font-mono text-lg font-semibold tabular-nums">{cacheStats?.bundledCount ?? 0}</p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap gap-2.5">
+          <button
+            disabled={downloadingPack}
+            onClick={() =>
+              handleDownloadPack(
+                "Juz 'Amma",
+                Array.from({ length: 37 }, (_, i) => 78 + i)
+              )
+            }
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0F5132] text-white text-xs font-semibold hover:bg-[#0B3E26] disabled:opacity-50"
+          >
+            {downloadingPack ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+            <span>Unduh Juz &apos;Amma (78–114)</span>
+          </button>
+          <button
+            disabled={downloadingPack}
+            onClick={() =>
+              handleDownloadPack('Surah Pilihan', [1, 18, 32, 36, 55, 56, 67, 112, 113, 114])
+            }
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-[#0F5132] dark:border-[#4E9F72] text-[#0F5132] dark:text-[#8AD1A8] text-xs font-semibold hover:bg-[#0F5132]/8 disabled:opacity-50"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>Surah Populer (10)</span>
+          </button>
+          <button
+            disabled={downloadingPack}
+            onClick={() =>
+              handleDownloadPack(
+                'Al-Qur\'an Lengkap',
+                Array.from({ length: 114 }, (_, i) => i + 1)
+              )
+            }
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-[#CFD8D1] dark:border-[#2C3A33] text-xs font-semibold hover:bg-black/5 dark:hover:bg-white/5 disabled:opacity-50"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>Semua 114 Surah</span>
+          </button>
+        </div>
+
+        {packProgress && (
+          <div className="space-y-1.5 pt-1">
+            <div className="h-2 rounded-full bg-[#E9EEEA] dark:bg-[#1E2823] overflow-hidden">
+              <div
+                className="h-full bg-[#0F5132] dark:bg-[#4E9F72] transition-all"
+                style={{ width: `${Math.round((packProgress.done / Math.max(1, packProgress.total)) * 100)}%` }}
+              />
+            </div>
+            <p className="text-[11px] text-[#5E6E66] dark:text-[#8FA097] tabular-nums">
+              Mengunduh {packProgress.done}/{packProgress.total} {packProgress.name ? `· ${packProgress.name}` : ''}
+            </p>
+          </div>
+        )}
+      </section>
+
+      {/* 7. Paket & Mesin Tahsin AI (Free vs Pro) */}
+      <section className="rounded-3xl border border-[#DCE3DD] dark:border-[#24302A] bg-white dark:bg-[#131A17] p-5 sm:p-6 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <span className="w-9 h-9 rounded-xl bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300 flex items-center justify-center shrink-0">
+              <Crown className="w-4 h-4" />
+            </span>
+            <div>
+              <h2 className="text-base font-semibold text-[#17211C] dark:text-[#EEF2EE]">
+                Paket &amp; Mesin Tahsin AI
+              </h2>
+              <p className="text-xs text-[#5E6E66] dark:text-[#8FA097]">
+                Status akun saat ini: <strong className="text-[#0F5132] dark:text-[#7BC49A]">{isPro ? 'Pro (Nabr Live Aktif)' : 'Gratis (Quran Lab Selamanya Gratis)'}</strong>
+              </p>
+            </div>
+          </div>
+          {!isPro && (
+            <a
+              href={`mailto:${SUPPORT_EMAIL}?subject=Aktivasi%20iqra%2B%20Pro%20(Nabr%20Live)`}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0F5132] text-white text-xs font-semibold hover:bg-[#0B3E26]"
+            >
+              <Mail className="w-3.5 h-3.5" />
+              <span>Hubungi untuk Pro</span>
+            </a>
+          )}
+        </div>
+        <div className="grid sm:grid-cols-2 gap-3 text-xs">
+          <div className="rounded-2xl bg-[#F4F7F4] dark:bg-[#19221E] p-4 space-y-1">
+            <p className="font-semibold text-[#17211C] dark:text-[#EEF2EE]">Gratis — Selamanya</p>
+            <p className="text-[#4F5E56] dark:text-[#9FB0A7]">
+              Quran Lab TajweedFormer (on-device) + AI Tutor pasca-bacaan, seluruh 114 surah offline, dan kelas multi-tenant.
+            </p>
+          </div>
+          <div className="rounded-2xl border border-[#DCE3DD] dark:border-[#24302A] p-4 space-y-1">
+            <p className="font-semibold text-[#17211C] dark:text-[#EEF2EE]">Pro — Nabr Live Streaming</p>
+            <p className="text-[#4F5E56] dark:text-[#9FB0A7]">
+              Penilaian realtime kata-demi-kata via WebSocket terenkripsi. Diaktifkan dari sisi server (tidak dapat diubah di browser).
+            </p>
+          </div>
+        </div>
+      </section>
+
+      {/* 8. Aplikasi PWA, Cache & Tentang iqra+ */}
       <section className="rounded-3xl border border-[#DCE3DD] dark:border-[#24302A] bg-white dark:bg-[#131A17] p-5 sm:p-6 divide-y divide-[#E6ECE7] dark:divide-[#1E2823]">
         <div className="pb-4 flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-3">

@@ -1,17 +1,27 @@
 import { OFFLINE_SURAHS, type AyahData } from '../data/quranOffline';
 import { SURAHS } from '../data/surahs';
+import { idbDeleteByPrefix, idbGet, idbListKeysByPrefix, idbSet } from './offlineDb';
 
 const CACHE_PREFIX = 'iqraplus_surah_v1_';
+const TAFSIR_PREFIX = 'iqraplus_tafsir_v1_';
+const PAGE_CACHE_PREFIX = 'iqraplus_page_v1_';
 
 export async function fetchSurahAyahs(surahNumber: number): Promise<{ ayahs: AyahData[]; source: 'offline' | 'cache' | 'online' }> {
   const safeNum = Math.min(114, Math.max(1, surahNumber));
+  const key = `${CACHE_PREFIX}${safeNum}`;
 
-  // 1. Check local cache first for instant offline-first UX
+  // 1. Check IndexedDB cache first (with one-time legacy localStorage read fallback)
+  const idbCached = await idbGet<AyahData[]>(key);
+  if (Array.isArray(idbCached) && idbCached.length > 0) {
+    return { ayahs: idbCached, source: 'cache' };
+  }
+
   try {
-    const cached = localStorage.getItem(`${CACHE_PREFIX}${safeNum}`);
-    if (cached) {
-      const parsed = JSON.parse(cached) as AyahData[];
+    const legacyRaw = localStorage.getItem(key);
+    if (legacyRaw) {
+      const parsed = JSON.parse(legacyRaw) as AyahData[];
       if (Array.isArray(parsed) && parsed.length > 0) {
+        idbSet(key, parsed).catch(() => {});
         return { ayahs: parsed, source: 'cache' };
       }
     }
@@ -45,11 +55,7 @@ export async function fetchSurahAyahs(surahNumber: number): Promise<{ ayahs: Aya
             audioUrl: item.audio?.['05'] || item.audio?.['01'] || undefined,
           };
         });
-        try {
-          localStorage.setItem(`${CACHE_PREFIX}${safeNum}`, JSON.stringify(ayahs));
-        } catch {
-          // quota full — still return fetched ayahs
-        }
+        await idbSet(key, ayahs);
         return { ayahs, source: 'online' };
       }
     }
@@ -79,13 +85,9 @@ export async function fetchSurahAyahs(surahNumber: number): Promise<{ ayahs: Aya
 
 export async function fetchSurahTafsir(surahNumber: number): Promise<Record<number, string>> {
   const safeNum = Math.min(114, Math.max(1, surahNumber));
-  const cacheKey = `iqraplus_tafsir_v1_${safeNum}`;
-  try {
-    const cached = localStorage.getItem(cacheKey);
-    if (cached) return JSON.parse(cached) as Record<number, string>;
-  } catch {
-    // ignore
-  }
+  const cacheKey = `${TAFSIR_PREFIX}${safeNum}`;
+  const cached = await idbGet<Record<number, string>>(cacheKey);
+  if (cached) return cached;
 
   try {
     const res = await fetch(`https://equran.id/api/v2/tafsir/${safeNum}`);
@@ -97,11 +99,7 @@ export async function fetchSurahTafsir(surahNumber: number): Promise<Record<numb
         for (const item of list) {
           map[item.ayat] = item.teks;
         }
-        try {
-          localStorage.setItem(cacheKey, JSON.stringify(map));
-        } catch {
-          // ignore
-        }
+        await idbSet(cacheKey, map);
         return map;
       }
     }
@@ -125,23 +123,15 @@ export interface MushafPageAyah {
   juz: number;
 }
 
-const PAGE_CACHE_PREFIX = 'iqraplus_page_v1_';
-
 export async function fetchMushafPage(
   pageNumber: number
 ): Promise<{ page: number; ayahs: MushafPageAyah[]; source: 'offline' | 'cache' | 'online' }> {
   const safePage = Math.min(604, Math.max(1, Math.round(pageNumber)));
+  const key = `${PAGE_CACHE_PREFIX}${safePage}`;
 
-  try {
-    const cached = localStorage.getItem(`${PAGE_CACHE_PREFIX}${safePage}`);
-    if (cached) {
-      const parsed = JSON.parse(cached) as MushafPageAyah[];
-      if (Array.isArray(parsed) && parsed.length > 0) {
-        return { page: safePage, ayahs: parsed, source: 'cache' };
-      }
-    }
-  } catch {
-    // ignore storage errors
+  const idbCached = await idbGet<MushafPageAyah[]>(key);
+  if (Array.isArray(idbCached) && idbCached.length > 0) {
+    return { page: safePage, ayahs: idbCached, source: 'cache' };
   }
 
   try {
@@ -168,11 +158,7 @@ export async function fetchMushafPage(
             };
           }
         );
-        try {
-          localStorage.setItem(`${PAGE_CACHE_PREFIX}${safePage}`, JSON.stringify(ayahs));
-        } catch {
-          // quota full — still return fetched page
-        }
+        await idbSet(key, ayahs);
         return { page: safePage, ayahs, source: 'online' };
       }
     }
@@ -180,7 +166,6 @@ export async function fetchMushafPage(
     // fallback below
   }
 
-  // Fallback for page 1 (Al-Fatihah) or bundled stub
   if (safePage === 1 && OFFLINE_SURAHS[1]) {
     const meta = SURAHS[0];
     return {
@@ -229,4 +214,70 @@ export async function fetchMushafPage(
     ],
     source: 'offline',
   };
+}
+
+export interface OfflineCacheStats {
+  surahCount: number;
+  tafsirCount: number;
+  pageCount: number;
+  bundledCount: number;
+}
+
+export async function getOfflineCacheStats(): Promise<OfflineCacheStats> {
+  const [surahKeys, tafsirKeys, pageKeys] = await Promise.all([
+    idbListKeysByPrefix(CACHE_PREFIX),
+    idbListKeysByPrefix(TAFSIR_PREFIX),
+    idbListKeysByPrefix(PAGE_CACHE_PREFIX),
+  ]);
+  return {
+    surahCount: surahKeys.length,
+    tafsirCount: tafsirKeys.length,
+    pageCount: pageKeys.length,
+    bundledCount: Object.keys(OFFLINE_SURAHS).length,
+  };
+}
+
+export async function downloadSurahPack(
+  surahNumbers: number[],
+  onProgress?: (done: number, total: number, currentName: string) => void
+): Promise<{ ok: number; failed: number }> {
+  let ok = 0;
+  let failed = 0;
+  const total = surahNumbers.length;
+  for (let i = 0; i < total; i++) {
+    const num = surahNumbers[i];
+    const meta = SURAHS.find((s) => s.number === num);
+    onProgress?.(i, total, meta?.name ?? `Surah ${num}`);
+    const res = await fetchSurahAyahs(num);
+    if (res.source === 'online' || res.source === 'cache') {
+      ok++;
+    } else if (OFFLINE_SURAHS[num]) {
+      await idbSet(`${CACHE_PREFIX}${num}`, OFFLINE_SURAHS[num]);
+      ok++;
+    } else {
+      failed++;
+    }
+  }
+  onProgress?.(total, total, '');
+  return { ok, failed };
+}
+
+export async function clearOfflineQuranCache(): Promise<void> {
+  await Promise.all([
+    idbDeleteByPrefix(CACHE_PREFIX),
+    idbDeleteByPrefix(TAFSIR_PREFIX),
+    idbDeleteByPrefix(PAGE_CACHE_PREFIX),
+  ]);
+  try {
+    const toRemove: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && (k.startsWith(CACHE_PREFIX) || k.startsWith(TAFSIR_PREFIX) || k.startsWith(PAGE_CACHE_PREFIX))) {
+        toRemove.push(k);
+      }
+    }
+    toRemove.forEach((k) => localStorage.removeItem(k));
+  } catch {
+    // ignore
+  }
 }

@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertCircle,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
@@ -9,25 +8,23 @@ import {
   Loader2,
   Mic,
   Pause,
-  Play,
   Plus,
   RotateCcw,
-  Sparkles,
+  Send,
   Square,
+  Trash2,
   Volume2,
 } from 'lucide-react';
 import { useApp } from '../contexts/AppContext';
 import { SURAHS } from '../data/surahs';
 import { fetchMushafPage, fetchSurahAyahs } from '../lib/quranApi';
 import type { AyahData } from '../data/quranOffline';
+import type { EngineResult } from '../lib/tajweedEngine';
 import { formatAyahMarker, toArabicDigits } from '../lib/tajwid';
-import {
-  alignSpokenChunk,
-  normalizeArabic,
-  type AlignedWord,
-  type WordMatchStatus,
-} from '../lib/recitationMatcher';
+import { countEngineFlags, getWordHighlightStatus, type MushafWordHighlight } from '../lib/wordHighlight';
+import type { NabrWordHighlightState } from './NabrTahsinPanel';
 import { UnifiedTahsinPanel } from './UnifiedTahsinPanel';
+import { playArabicWithFallback } from '../lib/qariAudio';
 
 type TahfidzScope = 'ayat' | 'surat' | 'halaman';
 type HideMode = 'full' | 'half' | 'show';
@@ -43,46 +40,13 @@ interface StageAyah {
   audioUrl?: string;
 }
 
-interface TahsinEvaluation {
-  overallScore: number;
-  makhrajScore: number;
-  tajwidScore: number;
-  fluencyScore: number;
-  summary: string;
-  corrections: { segment: string; rule: string; status: string; tip: string }[];
-  nextDrill: string;
-}
-
-interface SpeechRecognitionEventLike {
-  resultIndex: number;
-  results: {
-    length: number;
-    [idx: number]: {
-      isFinal: boolean;
-      0: { transcript: string };
-    };
-  };
-}
-
-interface SpeechRecognitionLike {
-  lang: string;
-  continuous: boolean;
-  interimResults: boolean;
-  onresult: ((ev: SpeechRecognitionEventLike) => void) | null;
-  onerror: ((ev: { error: string }) => void) | null;
-  onend: (() => void) | null;
-  start: () => void;
-  stop: () => void;
-}
-
-function getSpeechRecognitionCtor(): (new () => SpeechRecognitionLike) | null {
-  if (typeof window === 'undefined') return null;
-  const w = window as unknown as {
-    SpeechRecognition?: new () => SpeechRecognitionLike;
-    webkitSpeechRecognition?: new () => SpeechRecognitionLike;
-  };
-  return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
-}
+const HIGHLIGHT_CLASS: Record<MushafWordHighlight, string> = {
+  none: 'text-[#17211C] dark:text-[#EEF2EE] hover:bg-black/[0.04] dark:hover:bg-white/[0.05]',
+  pending: 'bg-[#E8F1EC] dark:bg-[#173024] ring-2 ring-[#0F5132] dark:ring-[#7BC49A]',
+  confirmed: 'bg-emerald-100 dark:bg-emerald-900/55 text-emerald-900 dark:text-emerald-200',
+  review:
+    'bg-amber-100 dark:bg-amber-900/50 text-amber-900 dark:text-amber-200 underline decoration-wavy decoration-rose-500 underline-offset-4',
+};
 
 function shuffleWords(words: string[]): { id: number; word: string }[] {
   const arr = words.map((w, i) => ({ id: i, word: w }));
@@ -96,10 +60,14 @@ function shuffleWords(words: string[]): { id: number; word: string }[] {
 export const TahfidzView: React.FC = () => {
   const {
     language,
+    isPro,
     tahfidzItems,
     addTahfidzItem,
     reviewTahfidzItem,
-    addTahsinLog,
+    deleteTahfidzItem,
+    myClasses,
+    joinedClasses,
+    submitRecitationForReview,
     addXp,
     showToast,
   } = useApp();
@@ -111,7 +79,7 @@ export const TahfidzView: React.FC = () => {
   // Scope selectors
   const [selectedSurah, setSelectedSurah] = useState(112);
   const [selectedAyahNum, setSelectedAyahNum] = useState(1);
-  const [selectedPage, setSelectedPage] = useState(604); // Page 604 = Al-Ikhlas, Al-Falaq, An-Nas
+  const [selectedPage, setSelectedPage] = useState(604);
   const [pageInput, setPageInput] = useState('604');
   const [surahAyahsCache, setSurahAyahsCache] = useState<AyahData[]>([]);
   const [stageAyahs, setStageAyahs] = useState<StageAyah[]>([]);
@@ -121,44 +89,42 @@ export const TahfidzView: React.FC = () => {
   const [addSurah, setAddSurah] = useState(112);
   const [addAyah, setAddAyah] = useState(1);
   const [activeReviewId, setActiveReviewId] = useState<string | null>(null);
+  const [queueFilter, setQueueFilter] = useState<'all' | 'due' | 'mutqin'>('all');
 
-  // Live hafalan auto-follow & peek state
-  const [alignedWords, setAlignedWords] = useState<AlignedWord[]>([]);
+  // Reveal & authoritative engine highlight state
   const [revealedKeys, setRevealedKeys] = useState<Set<string>>(new Set());
-  const [cursorIndex, setCursorIndex] = useState(0);
-  const [liveTranscript, setLiveTranscript] = useState('');
-  const [finalTranscript, setFinalTranscript] = useState('');
-  const [sttSupported] = useState(() => getSpeechRecognitionCtor() !== null);
-  const [elapsedSeconds, setElapsedSeconds] = useState(0);
-  const [waveLevels, setWaveLevels] = useState<number[]>(Array(16).fill(16));
+  const [engineResult, setEngineResult] = useState<EngineResult | null>(null);
+  const [engineRef, setEngineRef] = useState<{ surahNumber: number; ayahNumber: number } | null>(null);
+  const [nabrState, setNabrState] = useState<NabrWordHighlightState | null>(null);
 
-  // Audio recording & Qari playback
+  // Self-recording playback (local only) & Qari playback
   const [recording, setRecording] = useState(false);
-  const [audioBase64, setAudioBase64] = useState<string | null>(null);
-  const [audioMime, setAudioMime] = useState('audio/webm');
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
+  const [lastDurationSec, setLastDurationSec] = useState(0);
   const [recordedUrl, setRecordedUrl] = useState<string | null>(null);
   const [playingQari, setPlayingQari] = useState(false);
 
-  // Deep AI Tahsin feedback
-  const [analyzing, setAnalyzing] = useState(false);
-  const [analysisError, setAnalysisError] = useState<string | null>(null);
-  const [evaluation, setEvaluation] = useState<TahsinEvaluation | null>(null);
-  const [transcription, setTranscription] = useState<string | null>(null);
+  // Teacher review submission state
+  const submitClassOptions = useMemo(() => {
+    const santriClasses = joinedClasses
+      .filter((m) => m.memberRole === 'santri')
+      .map((m) => ({ classId: m.classId, className: m.className }));
+    const ownClasses = myClasses
+      .filter((c) => !santriClasses.some((s) => s.classId === c.classId))
+      .map((c) => ({ classId: c.classId, className: c.name }));
+    return [...santriClasses, ...ownClasses];
+  }, [joinedClasses, myClasses]);
+  const [targetClassId, setTargetClassId] = useState('');
+  const [studentNote, setStudentNote] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [submitMsg, setSubmitMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   // Refs
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const chunksRef = useRef<BlobPart[]>([]);
-  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
-  const recordingRef = useRef(false);
-  const cursorRef = useRef(0);
-  const wordsRef = useRef<AlignedWord[]>([]);
-  const processedFinalLenRef = useRef(0);
   const timerRef = useRef<number | null>(null);
-  const audioCtxRef = useRef<AudioContext | null>(null);
-  const rafRef = useRef<number | null>(null);
   const qariAudioRef = useRef<HTMLAudioElement | null>(null);
-  const wordElsRef = useRef<Record<string, HTMLButtonElement | null>>({});
 
   // Susun Ayat Game state
   const [gameSurah, setGameSurah] = useState(103);
@@ -168,80 +134,76 @@ export const TahfidzView: React.FC = () => {
   const [chosen, setChosen] = useState<{ id: number; word: string }[]>([]);
   const [gameResult, setGameResult] = useState<'correct' | 'wrong' | null>(null);
 
+  useEffect(() => {
+    if (!targetClassId && submitClassOptions.length > 0) {
+      setTargetClassId(submitClassOptions[0].classId);
+    }
+  }, [submitClassOptions, targetClassId]);
+
   const today = new Date().toISOString().slice(0, 10);
   const dueItems = useMemo(
     () => tahfidzItems.filter((i) => i.nextReviewDate <= today),
     [tahfidzItems, today]
   );
+  const stageCounts = useMemo(() => {
+    const counts = { baru: 0, proses: 0, kuat: 0, mutqin: 0 };
+    for (const item of tahfidzItems) {
+      counts[item.stage] += 1;
+    }
+    return counts;
+  }, [tahfidzItems]);
+  const sortedQueue = useMemo(() => {
+    const stageRank: Record<'baru' | 'proses' | 'kuat' | 'mutqin', number> = {
+      baru: 0,
+      proses: 1,
+      kuat: 2,
+      mutqin: 3,
+    };
+    const filtered = tahfidzItems.filter((item) => {
+      if (queueFilter === 'due') return item.nextReviewDate <= today;
+      if (queueFilter === 'mutqin') return item.stage === 'mutqin';
+      return true;
+    });
+    return [...filtered].sort((a, b) => {
+      const aBucket = a.nextReviewDate < today ? 0 : a.nextReviewDate === today ? 1 : 2;
+      const bBucket = b.nextReviewDate < today ? 0 : b.nextReviewDate === today ? 1 : 2;
+      if (aBucket !== bBucket) return aBucket - bBucket;
+      if (a.nextReviewDate !== b.nextReviewDate) {
+        return a.nextReviewDate.localeCompare(b.nextReviewDate);
+      }
+      if (stageRank[a.stage] !== stageRank[b.stage]) {
+        return stageRank[a.stage] - stageRank[b.stage];
+      }
+      return a.surahNumber - b.surahNumber || a.ayahNumber - b.ayahNumber;
+    });
+  }, [tahfidzItems, queueFilter, today]);
   const activeQueueItem = tahfidzItems.find((i) => i.id === activeReviewId) ?? null;
   const surahMeta = SURAHS.find((s) => s.number === selectedSurah) ?? SURAHS[0];
 
-  const stopVisualizers = () => {
+  const stopRecording = useCallback(() => {
+    setRecording(false);
     if (timerRef.current) {
       window.clearInterval(timerRef.current);
       timerRef.current = null;
-    }
-    if (rafRef.current) {
-      cancelAnimationFrame(rafRef.current);
-      rafRef.current = null;
-    }
-    if (audioCtxRef.current) {
-      audioCtxRef.current.close().catch(() => {});
-      audioCtxRef.current = null;
-    }
-    setWaveLevels(Array(16).fill(16));
-  };
-
-  const stopRecording = useCallback(() => {
-    recordingRef.current = false;
-    setRecording(false);
-    stopVisualizers();
-    if (recognitionRef.current) {
-      try {
-        recognitionRef.current.stop();
-      } catch {
-        // ignore
-      }
-      recognitionRef.current = null;
     }
     if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
       mediaRecorderRef.current.stop();
     }
   }, []);
 
-  const rebuildWords = useCallback((ayahList: StageAyah[]) => {
-    const built: AlignedWord[] = [];
-    for (const a of ayahList) {
-      const toks = a.arabic.split(/\s+/).filter(Boolean);
-      toks.forEach((tok, idx) => {
-        built.push({
-          key: `${a.surahNumber}-${a.number}-${idx}`,
-          ayahNumber: a.number,
-          wordIndex: idx,
-          arabic: tok,
-          normalized: normalizeArabic(tok),
-          status: built.length === 0 ? 'active' : 'pending',
-        });
-      });
-    }
-    wordsRef.current = built;
-    cursorRef.current = 0;
-    setAlignedWords(built);
+  const resetStageHighlights = useCallback(() => {
     setRevealedKeys(new Set());
-    setCursorIndex(0);
-    setLiveTranscript('');
-    setFinalTranscript('');
-    processedFinalLenRef.current = 0;
-    setEvaluation(null);
-    setTranscription(null);
-    setAnalysisError(null);
+    setEngineResult(null);
+    setEngineRef(null);
+    setNabrState(null);
+    setSubmitMsg(null);
   }, []);
 
-  // Load passage for selected scope (Per Ayat / Per Surat / Per Halaman)
   useEffect(() => {
     let mounted = true;
     stopRecording();
     setLoadingPassage(true);
+    resetStageHighlights();
 
     if (scope === 'halaman') {
       fetchMushafPage(selectedPage)
@@ -255,7 +217,6 @@ export const TahfidzView: React.FC = () => {
             arabic: a.arabic,
           }));
           setStageAyahs(mapped);
-          rebuildWords(mapped);
         })
         .finally(() => {
           if (mounted) setLoadingPassage(false);
@@ -281,7 +242,6 @@ export const TahfidzView: React.FC = () => {
             audioUrl: a.audioUrl,
           }));
           setStageAyahs(mapped);
-          rebuildWords(mapped);
         })
         .finally(() => {
           if (mounted) setLoadingPassage(false);
@@ -291,7 +251,7 @@ export const TahfidzView: React.FC = () => {
     return () => {
       mounted = false;
     };
-  }, [scope, selectedSurah, selectedAyahNum, selectedPage, rebuildWords, stopRecording]);
+  }, [scope, selectedSurah, selectedAyahNum, selectedPage, resetStageHighlights, stopRecording]);
 
   // Load Susun Ayat game
   useEffect(() => {
@@ -312,63 +272,47 @@ export const TahfidzView: React.FC = () => {
 
   useEffect(() => {
     return () => {
-      recordingRef.current = false;
       if (timerRef.current) window.clearInterval(timerRef.current);
-      if (rafRef.current) cancelAnimationFrame(rafRef.current);
-      if (recognitionRef.current) {
-        try {
-          recognitionRef.current.stop();
-        } catch {
-          // ignore
-        }
-      }
       if (streamRef.current) streamRef.current.getTracks().forEach((t) => t.stop());
-      if (audioCtxRef.current) audioCtxRef.current.close().catch(() => {});
       if (qariAudioRef.current) qariAudioRef.current.pause();
       if (recordedUrl) URL.revokeObjectURL(recordedUrl);
     };
   }, [recordedUrl]);
 
-  const scrollToWord = (key: string) => {
-    const el = wordElsRef.current[key];
-    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
+  const handleEngineResult = useCallback(
+    (result: EngineResult | null, ref: { surahNumber: number; ayahNumber: number }) => {
+      setEngineResult(result);
+      setEngineRef(result ? ref : null);
+    },
+    []
+  );
+
+  const handleNabrStatuses = useCallback((state: NabrWordHighlightState | null) => {
+    setNabrState(state);
+  }, []);
+
+  const speakWord = async (arabicWord: string) => {
+    playArabicWithFallback({
+      text: arabicWord,
+      slow: true,
+    });
   };
 
   const peekNextWord = () => {
-    const target = wordsRef.current[cursorRef.current];
-    if (!target) return;
-    setRevealedKeys((prev) => {
-      const next = new Set(prev);
-      next.add(target.key);
-      return next;
-    });
-    speakWord(target.arabic);
-  };
-
-  const speakWord = async (arabicWord: string) => {
-    try {
-      const res = await fetch('/api/ai/tts', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          text: arabicWord,
-          style: 'Slow, crisp single Arabic word pronunciation teacher',
-        }),
-      });
-      if (res.ok) {
-        const data = await res.json();
-        await new Audio(`data:${data.mimeType};base64,${data.audioBase64}`).play();
-        return;
+    for (const a of stageAyahs) {
+      const words = a.arabic.split(/\s+/).filter(Boolean);
+      for (let i = 0; i < words.length; i++) {
+        const key = `${a.surahNumber}-${a.number}-${i}`;
+        if (!revealedKeys.has(key)) {
+          setRevealedKeys((prev) => {
+            const next = new Set(prev);
+            next.add(key);
+            return next;
+          });
+          speakWord(words[i]);
+          return;
+        }
       }
-    } catch {
-      // fallback below
-    }
-    if ('speechSynthesis' in window) {
-      const u = new SpeechSynthesisUtterance(arabicWord);
-      u.lang = 'ar-SA';
-      u.rate = 0.72;
-      window.speechSynthesis.cancel();
-      window.speechSynthesis.speak(u);
     }
   };
 
@@ -379,72 +323,34 @@ export const TahfidzView: React.FC = () => {
       return;
     }
     const first = stageAyahs[0];
-    if (first?.audioUrl && scope === 'ayat') {
-      const a = new Audio(first.audioUrl);
-      a.playbackRate = slow ? 0.75 : 1;
-      a.onended = () => setPlayingQari(false);
-      a.onerror = () => setPlayingQari(false);
-      qariAudioRef.current = a;
-      setPlayingQari(true);
-      a.play().catch(() => setPlayingQari(false));
-    } else if (stageAyahs.length > 0 && 'speechSynthesis' in window) {
-      const text = stageAyahs.slice(0, 3).map((a) => a.arabic).join(' ');
-      const u = new SpeechSynthesisUtterance(text);
-      u.lang = 'ar-SA';
-      u.rate = slow ? 0.58 : 0.8;
-      u.onend = () => setPlayingQari(false);
-      setPlayingQari(true);
-      window.speechSynthesis.cancel();
-      window.speechSynthesis.speak(u);
-    } else {
+    if (!first) {
       showToast('Audio rujukan membutuhkan koneksi internet.');
+      return;
     }
+    playArabicWithFallback({
+      text: scope === 'ayat' ? first.arabic : stageAyahs.slice(0, 3).map((a) => a.arabic).join(' '),
+      preferredUrl: scope === 'ayat' ? first.audioUrl : undefined,
+      surahNumber: scope === 'ayat' ? first.surahNumber : undefined,
+      ayahNumber: scope === 'ayat' ? first.number : undefined,
+      slow,
+      audioRef: qariAudioRef,
+      onStart: () => setPlayingQari(true),
+      onEnd: () => setPlayingQari(false),
+      onError: () => {
+        setPlayingQari(false);
+        showToast('Audio rujukan membutuhkan koneksi internet.');
+      },
+    });
   };
 
-  const startLiveSetor = async () => {
-    setAnalysisError(null);
-    setEvaluation(null);
-    setTranscription(null);
-    setAudioBase64(null);
+  const startSelfRecording = async () => {
     if (recordedUrl) {
       URL.revokeObjectURL(recordedUrl);
       setRecordedUrl(null);
     }
-    if (cursorRef.current >= wordsRef.current.length) {
-      rebuildWords(stageAyahs);
-    }
-
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       streamRef.current = stream;
-
-      try {
-        const AudioCtx =
-          window.AudioContext ||
-          (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-        const ctx = new AudioCtx();
-        audioCtxRef.current = ctx;
-        const src = ctx.createMediaStreamSource(stream);
-        const analyser = ctx.createAnalyser();
-        analyser.fftSize = 64;
-        src.connect(analyser);
-        const data = new Uint8Array(analyser.frequencyBinCount);
-        const tick = () => {
-          if (!recordingRef.current) return;
-          analyser.getByteFrequencyData(data);
-          setWaveLevels(
-            Array.from({ length: 16 }, (_, i) =>
-              Math.max(14, Math.min(100, Math.round(((data[i % data.length] ?? 0) / 255) * 100)))
-            )
-          );
-          rafRef.current = requestAnimationFrame(tick);
-        };
-        recordingRef.current = true;
-        rafRef.current = requestAnimationFrame(tick);
-      } catch {
-        recordingRef.current = true;
-      }
-
       const mr = new MediaRecorder(stream);
       chunksRef.current = [];
       mr.ondataavailable = (e) => {
@@ -452,202 +358,70 @@ export const TahfidzView: React.FC = () => {
       };
       mr.onstop = () => {
         const blob = new Blob(chunksRef.current, { type: mr.mimeType || 'audio/webm' });
-        setAudioMime(mr.mimeType || 'audio/webm');
         setRecordedUrl(URL.createObjectURL(blob));
-        const reader = new FileReader();
-        reader.onloadend = () => {
-          const result = String(reader.result || '');
-          const base64 = result.includes(',') ? result.split(',')[1] : '';
-          setAudioBase64(base64 || null);
-        };
-        reader.readAsDataURL(blob);
         stream.getTracks().forEach((t) => t.stop());
         streamRef.current = null;
       };
       mr.start();
       mediaRecorderRef.current = mr;
-
       setElapsedSeconds(0);
-      timerRef.current = window.setInterval(() => setElapsedSeconds((s) => s + 1), 1000);
-
-      const RecognitionCtor = getSpeechRecognitionCtor();
-      if (RecognitionCtor) {
-        const rec = new RecognitionCtor();
-        rec.lang = 'ar-SA';
-        rec.continuous = true;
-        rec.interimResults = true;
-        processedFinalLenRef.current = 0;
-
-        rec.onresult = (ev) => {
-          let allFinal = '';
-          let interim = '';
-          for (let i = 0; i < ev.results.length; i++) {
-            const res = ev.results[i];
-            const chunk = res[0]?.transcript ?? '';
-            if (res.isFinal) allFinal += ` ${chunk}`;
-            else interim += ` ${chunk}`;
-          }
-          const cleanFinal = allFinal.trim();
-          const cleanInterim = interim.trim();
-          setFinalTranscript(cleanFinal);
-          setLiveTranscript(cleanInterim || cleanFinal);
-
-          const finalTokens = cleanFinal.split(/\s+/).filter(Boolean);
-          if (finalTokens.length > processedFinalLenRef.current) {
-            const newTokens = finalTokens.slice(processedFinalLenRef.current);
-            processedFinalLenRef.current = finalTokens.length;
-            const { nextWords, nextCursor, lastMatchedKey } = alignSpokenChunk(
-              wordsRef.current,
-              cursorRef.current,
-              newTokens,
-              true
-            );
-            wordsRef.current = nextWords;
-            cursorRef.current = nextCursor;
-            setAlignedWords(nextWords);
-            setCursorIndex(nextCursor);
-            if (lastMatchedKey) scrollToWord(lastMatchedKey);
-            else if (nextCursor < nextWords.length) scrollToWord(nextWords[nextCursor].key);
-
-            if (nextCursor >= nextWords.length && nextWords.length > 0) {
-              showToast('MasyaAllah! Setoran selesai — silakan cek evaluasi AI Tahsin.');
-            }
-          } else if (cleanInterim) {
-            const previewTokens = cleanInterim.split(/\s+/).filter(Boolean);
-            const { nextWords, lastMatchedKey } = alignSpokenChunk(
-              wordsRef.current,
-              cursorRef.current,
-              previewTokens,
-              false
-            );
-            setAlignedWords(nextWords);
-            if (lastMatchedKey) scrollToWord(lastMatchedKey);
-          }
-        };
-
-        rec.onend = () => {
-          if (recordingRef.current) {
-            try {
-              rec.start();
-            } catch {
-              // ignore restart race
-            }
-          }
-        };
-
-        recognitionRef.current = rec;
-        try {
-          rec.start();
-        } catch {
-          // fallback cleanly
-        }
-      }
-
+      setLastDurationSec(0);
+      timerRef.current = window.setInterval(() => {
+        setElapsedSeconds((s) => {
+          const next = s + 1;
+          setLastDurationSec(next);
+          return next;
+        });
+      }, 1000);
       setRecording(true);
     } catch {
-      showToast('Izin mikrofon diperlukan untuk setor hafalan live.');
+      showToast('Izin mikrofon diperlukan untuk merekam setoran mandiri.');
     }
   };
 
-  const runAiTahsin = async () => {
-    const first = stageAyahs[0];
-    if (!first) return;
-    const textHint = (finalTranscript.trim() || liveTranscript.trim()) || undefined;
-    if (!audioBase64 && !textHint) {
-      setAnalysisError('Rekam suara setoran hafalan terlebih dahulu sebelum evaluasi.');
+  const primaryAyah = stageAyahs[0];
+  const engineSurahNum = primaryAyah?.surahNumber ?? selectedSurah;
+  const engineAyahNum = primaryAyah?.number ?? selectedAyahNum;
+  const engineSurahName = primaryAyah?.surahName ?? surahMeta.name;
+
+  const handleSubmitToTeacher = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!targetClassId) {
+      setSubmitMsg({ ok: false, text: 'Gabung kelas terlebih dahulu di menu Kelas.' });
       return;
     }
-    setAnalyzing(true);
-    setAnalysisError(null);
-    const expectedArabic = stageAyahs.map((a) => a.arabic).join(' ');
-    const labelName =
-      scope === 'halaman'
-        ? `Halaman ${selectedPage}`
-        : scope === 'surat'
-          ? `${surahMeta.name} (Utuh)`
-          : surahMeta.name;
-    try {
-      const res = await fetch('/api/ai/tahsin', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          audioBase64,
-          mimeType: audioMime,
-          recitedText: textHint,
-          expectedArabic,
-          surahName: labelName,
-          ayahNumber: first.number,
-          language,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setAnalysisError(data.error || 'Evaluasi AI Tahsin gagal.');
-        return;
-      }
-      setTranscription(data.transcription);
-      setEvaluation(data.evaluation);
-      await addTahsinLog({
-        surahNumber: first.surahNumber,
-        ayahNumber: first.number,
-        surahName: labelName,
-        overallScore: Number(data.evaluation?.overallScore ?? 0),
-        summary: String(data.evaluation?.summary ?? ''),
-      });
-      await addXp(20);
-      showToast('Evaluasi hafalan & tahsin selesai! +20 XP.');
-    } catch {
-      setAnalysisError('Gagal terhubung ke server AI Tahsin. Pastikan koneksi internet aktif.');
-    } finally {
-      setAnalyzing(false);
-    }
+    setSubmitting(true);
+    setSubmitMsg(null);
+    const activeSource: 'quranlab' | 'nabr' | 'manual' =
+      isPro && nabrState ? 'nabr' : engineResult ? 'quranlab' : 'manual';
+    const flagCount =
+      activeSource === 'nabr' && nabrState
+        ? nabrState.substitutedKeys.length
+        : countEngineFlags(engineResult);
+    const res = await submitRecitationForReview({
+      classId: targetClassId,
+      surahNumber: engineSurahNum,
+      ayahNumber: engineAyahNum,
+      surahName: engineSurahName,
+      source: activeSource,
+      flagCount,
+      durationSec: lastDurationSec,
+      studentNote: studentNote.trim() || undefined,
+    });
+    setSubmitMsg({ ok: res.ok, text: res.message });
+    if (res.ok) setStudentNote('');
+    setSubmitting(false);
   };
 
-  const liveStats = useMemo(() => {
-    let correct = 0;
-    let close = 0;
-    let error = 0;
-    for (const w of alignedWords) {
-      if (w.status === 'correct') correct++;
-      else if (w.status === 'close') close++;
-      else if (w.status === 'error') error++;
-    }
-    const evaluated = correct + close + error;
-    const accuracy = evaluated > 0 ? Math.round(((correct + close * 0.6) / evaluated) * 100) : 0;
-    const progress = alignedWords.length > 0 ? Math.round((cursorIndex / alignedWords.length) * 100) : 0;
-    return { correct, close, error, evaluated, accuracy, progress, total: alignedWords.length };
-  }, [alignedWords, cursorIndex]);
-
-  // Group words by surah + ayah for clean Mushaf rendering (especially for Per Halaman across multiple surahs!)
-  const groupedAyahs = useMemo(() => {
-    const groups: {
-      groupKey: string;
-      surahNumber: number;
-      surahName: string;
-      surahArabicName?: string;
-      ayahNumber: number;
-      words: { item: AlignedWord; globalIdx: number }[];
-    }[] = [];
-
-    alignedWords.forEach((item, globalIdx) => {
-      const aMeta = stageAyahs.find((a) => item.key.startsWith(`${a.surahNumber}-${a.number}-`));
-      const gKey = `${aMeta?.surahNumber ?? 0}-${item.ayahNumber}`;
-      let last = groups[groups.length - 1];
-      if (!last || last.groupKey !== gKey) {
-        last = {
-          groupKey: gKey,
-          surahNumber: aMeta?.surahNumber ?? selectedSurah,
-          surahName: aMeta?.surahName ?? surahMeta.name,
-          surahArabicName: aMeta?.surahArabicName,
-          ayahNumber: item.ayahNumber,
-          words: [],
-        };
-        groups.push(last);
-      }
-      last.words.push({ item, globalIdx });
-    });
-    return groups;
-  }, [alignedWords, stageAyahs, selectedSurah, surahMeta.name]);
+  const highlightStats = useMemo(() => {
+    const nabrActive = nabrState && nabrState.surahNumber === engineSurahNum;
+    const confirmed = nabrActive ? nabrState.confirmedKeys.length : 0;
+    const pending = nabrActive ? nabrState.pendingKeys.length : 0;
+    const review = nabrActive
+      ? nabrState.substitutedKeys.length
+      : countEngineFlags(engineResult);
+    return { confirmed, pending, review, engineActive: Boolean(nabrActive || engineResult) };
+  }, [nabrState, engineSurahNum, engineResult]);
 
   const applyPageJump = (e: React.FormEvent) => {
     e.preventDefault();
@@ -682,6 +456,8 @@ export const TahfidzView: React.FC = () => {
     }
   };
 
+  let runningGlobalIdx = 0;
+
   return (
     <div className="space-y-6 pb-10">
       {/* Header */}
@@ -692,7 +468,7 @@ export const TahfidzView: React.FC = () => {
             Hafalan Per Ayat, Surat &amp; Halaman
           </h1>
           <p className="mt-1.5 text-xs sm:text-sm text-[#4F5E56] dark:text-[#9FB0A7] max-w-2xl">
-            Mode hafalan interaktif dengan kata tersamar yang terbuka otomatis saat Anda melafalkan dengan benar, penanda warna realtime, dan evaluasi AI makhraj &amp; tajwid.
+            Mode hafalan interaktif dengan penanda kata resmi dari Quran Lab TajweedFormer &amp; Nabr Live, Intip Kata, serta antrean murojaah SM-2.
           </p>
         </div>
 
@@ -722,9 +498,9 @@ export const TahfidzView: React.FC = () => {
 
       {tab === 'setor' ? (
         <div className="grid lg:grid-cols-12 gap-6 items-start">
-          {/* Left: Memorization Stage (Per Ayat / Per Surat / Per Halaman + AI Live) */}
+          {/* Left: Memorization Stage */}
           <div className="lg:col-span-8 space-y-4">
-            {/* Scope Switcher: Per Ayat | Per Surat | Per Halaman */}
+            {/* Scope Switcher */}
             <div className="rounded-2xl border border-[#DCE3DD] dark:border-[#24302A] bg-white dark:bg-[#131A17] p-3.5 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2.5">
                 <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#E9EEEA] dark:bg-[#19221E]">
@@ -747,7 +523,6 @@ export const TahfidzView: React.FC = () => {
                   ))}
                 </div>
 
-                {/* Mode Hafalan Visibility Controls (moved from Tadarus) */}
                 <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#E9EEEA] dark:bg-[#19221E]">
                   {([
                     { id: 'full', label: 'Uji Penuh' },
@@ -769,7 +544,6 @@ export const TahfidzView: React.FC = () => {
                 </div>
               </div>
 
-              {/* Dynamic Selector for active scope */}
               {scope === 'halaman' ? (
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                   <div className="flex items-center gap-1.5">
@@ -853,90 +627,38 @@ export const TahfidzView: React.FC = () => {
               )}
             </div>
 
-            {/* Live Stats Strip */}
+            {/* Primary Tahsin AI Engine */}
+            {stageAyahs.length > 0 && (
+              <UnifiedTahsinPanel
+                surahNumber={engineSurahNum}
+                ayahNumber={engineAyahNum}
+                contextLabel="Tahfidz"
+                onEngineResult={handleEngineResult}
+                onNabrWordStatuses={handleNabrStatuses}
+              />
+            )}
+
+            {/* Highlight Summary Strip */}
             <div className="rounded-2xl border border-[#DCE3DD] dark:border-[#24302A] bg-white dark:bg-[#131A17] px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
               <div className="flex flex-wrap items-center gap-3">
                 <span className="inline-flex items-center gap-1.5 font-medium text-emerald-800 dark:text-emerald-300">
                   <span className="w-2.5 h-2.5 rounded-full bg-emerald-500" />
-                  Tepat <strong className="font-mono tabular-nums">{liveStats.correct}</strong>
+                  Tepat <strong className="font-mono tabular-nums">{highlightStats.confirmed}</strong>
+                </span>
+                <span className="inline-flex items-center gap-1.5 font-medium text-[#0F5132] dark:text-[#8AD1A8]">
+                  <span className="w-2.5 h-2.5 rounded-full ring-2 ring-[#0F5132] dark:ring-[#7BC49A] bg-[#E8F1EC] dark:bg-[#173024]" />
+                  Fokus <strong className="font-mono tabular-nums">{highlightStats.pending}</strong>
                 </span>
                 <span className="inline-flex items-center gap-1.5 font-medium text-amber-800 dark:text-amber-300">
                   <span className="w-2.5 h-2.5 rounded-full bg-amber-500" />
-                  Hampir <strong className="font-mono tabular-nums">{liveStats.close}</strong>
-                </span>
-                <span className="inline-flex items-center gap-1.5 font-medium text-rose-800 dark:text-rose-300">
-                  <span className="w-2.5 h-2.5 rounded-full bg-rose-500" />
-                  Salah/Lewat <strong className="font-mono tabular-nums">{liveStats.error}</strong>
+                  Catatan Tajwid <strong className="font-mono tabular-nums">{highlightStats.review}</strong>
                 </span>
               </div>
-              <span className="tabular-nums text-[#5E6E66] dark:text-[#8FA097]">
-                Akurasi:{' '}
-                <strong className="font-mono text-[#0F5132] dark:text-[#7BC49A]">
-                  {liveStats.evaluated > 0 ? `${liveStats.accuracy}%` : '—'}
-                </strong>{' '}
-                · {cursorIndex}/{liveStats.total} kata
+              <span className="text-[11px] text-[#5E6E66] dark:text-[#8FA097]">
+                {scope === 'halaman'
+                  ? `Fokus AI: QS. ${engineSurahName}:${engineAyahNum}`
+                  : `${stageAyahs.length} ayat aktif`}
               </span>
-            </div>
-
-            {/* Primary Tahsin AI Engine (Free: Quran Lab + Firebase AI Logic Tutor | Pro: Nabr Live) */}
-            <UnifiedTahsinPanel surahNumber={selectedSurah} ayahNumber={selectedAyahNum} contextLabel="Tahfidz" />
-
-            {/* Sticky Top Mic + Waveform + AI Tahsin Action Bar */}
-            <div className="sticky top-16 z-10 rounded-2xl border border-[#DCE3DD] dark:border-[#24302A] bg-white/95 dark:bg-[#131A17]/95 backdrop-blur-md shadow-xs px-4 py-3 space-y-2.5">
-              <div className="flex flex-wrap items-center justify-between gap-2.5">
-                <div className="flex flex-wrap items-center gap-2">
-                  {!recording ? (
-                    <button
-                      onClick={startLiveSetor}
-                      className="inline-flex items-center gap-2 rounded-xl bg-[#0F5132] px-4 py-2.5 text-xs sm:text-sm font-semibold text-white hover:bg-[#0B3E26] transition-colors shadow-sm"
-                    >
-                      <Mic className="w-4 h-4" />
-                      <span>Mulai Setor Live</span>
-                    </button>
-                  ) : (
-                    <button
-                      onClick={stopRecording}
-                      className="inline-flex items-center gap-2 rounded-xl bg-rose-600 px-4 py-2.5 text-xs sm:text-sm font-semibold text-white hover:bg-rose-700 transition-colors shadow-sm"
-                    >
-                      <Square className="w-4 h-4 fill-current" />
-                      <span>Hentikan ({`00:${String(elapsedSeconds).padStart(2, '0')}`})</span>
-                    </button>
-                  )}
-
-                  <button
-                    onClick={runAiTahsin}
-                    disabled={analyzing || (!audioBase64 && !finalTranscript.trim())}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-[#0F5132] dark:border-[#4E9F72] px-3.5 py-2.5 text-xs sm:text-sm font-semibold text-[#0F5132] dark:text-[#8AD1A8] hover:bg-[#0F5132]/8 disabled:opacity-45 transition-colors"
-                  >
-                    {analyzing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
-                    <span>Evaluasi AI Tahsin</span>
-                  </button>
-                </div>
-
-                {/* Live Waveform */}
-                <div className="flex items-center gap-1 h-8 px-2.5 rounded-xl bg-[#F3F6F4] dark:bg-[#19221E] shrink-0">
-                  {waveLevels.map((lvl, i) => (
-                    <span
-                      key={i}
-                      style={{ height: `${Math.max(18, recording ? lvl : 18)}%` }}
-                      className={`w-1 rounded-full transition-all duration-100 ${
-                        recording ? 'bg-[#0F5132] dark:bg-[#7BC49A]' : 'bg-[#BAC6BE] dark:bg-[#314139]'
-                      }`}
-                    />
-                  ))}
-                </div>
-              </div>
-
-              {recording && (
-                <div className="rounded-xl bg-[#F4F7F4] dark:bg-[#19221E] px-3 py-2 flex items-center justify-between gap-3">
-                  <p className="text-[11px] font-semibold text-[#0F5132] dark:text-[#7BC49A] shrink-0">
-                    Mendengarkan...
-                  </p>
-                  <p dir="rtl" className="font-arabic text-base sm:text-lg text-start text-[#17211C] dark:text-[#EEF2EE] truncate">
-                    {liveTranscript || (sttSupported ? 'Silakan mulai melafalkan dari ingatan...' : 'Audio direkam untuk evaluasi AI Tahsin...')}
-                  </p>
-                </div>
-              )}
             </div>
 
             {/* Memorization Mushaf Surface */}
@@ -955,7 +677,7 @@ export const TahfidzView: React.FC = () => {
                     <span>
                       {hideMode === 'show'
                         ? 'Semua kata terlihat. Ketuk kata untuk mendengar pelafalan.'
-                        : 'Lafalkan dari ingatan — kata terbuka otomatis saat tepat, atau ketuk kata untuk mengintip.'}
+                        : 'Kata terbuka otomatis saat dikonfirmasi mesin atau diketuk untuk mengintip.'}
                     </span>
                   </p>
                 </div>
@@ -976,7 +698,7 @@ export const TahfidzView: React.FC = () => {
                     <span>Qari</span>
                   </button>
                   <button
-                    onClick={() => rebuildWords(stageAyahs)}
+                    onClick={resetStageHighlights}
                     title="Ulangi dari awal"
                     className="p-1.5 rounded-xl border border-[#CFD8D1] dark:border-[#2C3A33] text-[#5E6E66] hover:bg-black/5 dark:hover:bg-white/5"
                   >
@@ -995,74 +717,61 @@ export const TahfidzView: React.FC = () => {
                   dir="rtl"
                   className="font-arabic text-3xl sm:text-4xl leading-[2.45] max-h-[380px] overflow-y-auto space-y-3 py-1"
                 >
-                  {groupedAyahs.map((grp, gIdx) => {
+                  {stageAyahs.map((grp, gIdx) => {
                     const showSurahBanner =
                       scope === 'halaman' &&
-                      (gIdx === 0 || groupedAyahs[gIdx - 1].surahNumber !== grp.surahNumber);
+                      (gIdx === 0 || stageAyahs[gIdx - 1].surahNumber !== grp.surahNumber);
+                    const words = grp.arabic.split(/\s+/).filter(Boolean);
                     return (
-                      <React.Fragment key={grp.groupKey}>
+                      <React.Fragment key={`${grp.surahNumber}-${grp.number}`}>
                         {showSurahBanner && (
                           <div className="my-2 py-2 px-4 rounded-xl bg-[#E8F1EC] dark:bg-[#173024] text-center font-arabic text-xl text-[#0F5132] dark:text-[#8AD1A8]">
                             {grp.surahArabicName || grp.surahName}
                           </div>
                         )}
                         <span className="inline">
-                          {grp.words.map(({ item, globalIdx }) => {
+                          {words.map((word, wIdx) => {
+                            const gIdxNow = runningGlobalIdx++;
+                            const wKey = `${grp.surahNumber}-${grp.number}-${wIdx}`;
+                            const hl = getWordHighlightStatus({
+                              surahNumber: grp.surahNumber,
+                              ayahNumber: grp.number,
+                              wordIndex: wIdx,
+                              engineResult,
+                              engineRef,
+                              nabrState,
+                            });
                             const shouldHideByMode =
-                              hideMode === 'full' || (hideMode === 'half' && globalIdx % 2 === 1);
+                              hideMode === 'full' || (hideMode === 'half' && gIdxNow % 2 === 1);
                             const revealed =
                               !shouldHideByMode ||
-                              revealedKeys.has(item.key) ||
-                              item.status === 'correct' ||
-                              item.status === 'close' ||
-                              item.status === 'error';
-
-                            let cls =
-                              'text-[#17211C] dark:text-[#EEF2EE] hover:bg-black/[0.04] dark:hover:bg-white/[0.05]';
-                            if (item.status === 'correct') {
-                              cls = 'bg-emerald-100 dark:bg-emerald-900/55 text-emerald-900 dark:text-emerald-200';
-                            } else if (item.status === 'close') {
-                              cls =
-                                'bg-amber-100 dark:bg-amber-900/50 text-amber-900 dark:text-amber-200 underline decoration-amber-500';
-                            } else if (item.status === 'error') {
-                              cls =
-                                'bg-rose-100 dark:bg-rose-900/50 text-rose-900 dark:text-rose-200 underline decoration-wavy decoration-rose-500';
-                            } else if (item.status === 'active') {
-                              cls =
-                                'bg-[#E8F1EC] dark:bg-[#173024] ring-2 ring-[#0F5132] dark:ring-[#7BC49A]';
-                            }
+                              revealedKeys.has(wKey) ||
+                              hl.status === 'confirmed' ||
+                              hl.status === 'review';
 
                             return (
                               <button
-                                key={item.key}
-                                ref={(el) => {
-                                  wordElsRef.current[item.key] = el;
-                                }}
+                                key={wKey}
                                 type="button"
+                                title={hl.reason}
                                 onClick={() => {
                                   setRevealedKeys((prev) => {
                                     const next = new Set(prev);
-                                    next.add(item.key);
+                                    next.add(wKey);
                                     return next;
                                   });
-                                  speakWord(item.arabic);
+                                  speakWord(word);
                                 }}
-                                className={`px-2 py-0.5 mx-0.5 my-1 rounded-xl transition-all cursor-pointer inline-block ${cls}`}
+                                className={`px-2 py-0.5 mx-0.5 my-1 rounded-xl transition-all cursor-pointer inline-block ${HIGHLIGHT_CLASS[hl.status]}`}
                               >
-                                <span
-                                  className={
-                                    revealed
-                                      ? ''
-                                      : 'blur-md select-none opacity-45'
-                                  }
-                                >
-                                  {item.arabic}
+                                <span className={revealed ? '' : 'blur-md select-none opacity-45'}>
+                                  {word}
                                 </span>
                               </button>
                             );
                           })}
                           <span className="font-arabic text-[#A67C35] dark:text-[#DFC27D] text-2xl mx-1 select-none">
-                            {formatAyahMarker(grp.ayahNumber)}
+                            {formatAyahMarker(grp.number)}
                           </span>
                         </span>
                       </React.Fragment>
@@ -1070,14 +779,6 @@ export const TahfidzView: React.FC = () => {
                   })}
                 </div>
               )}
-
-              {/* Progress Bar */}
-              <div className="h-2 rounded-full bg-[#E9EEEA] dark:bg-[#1E2823] overflow-hidden">
-                <div
-                  className="h-full bg-[#0F5132] dark:bg-[#4E9F72] transition-all duration-300"
-                  style={{ width: `${liveStats.progress}%` }}
-                />
-              </div>
 
               {hideMode === 'show' && scope === 'ayat' && stageAyahs[0]?.translation && (
                 <p className="text-xs sm:text-sm text-[#4F5E56] dark:text-[#9FB0A7] pt-2 border-t border-[#ECEFEC] dark:border-[#1E2823]">
@@ -1113,99 +814,97 @@ export const TahfidzView: React.FC = () => {
               )}
             </div>
 
-            {/* Setoran Playback, Transcript & AI Tahsin Feedback Card */}
-            <div className="rounded-3xl border border-[#DCE3DD] dark:border-[#24302A] bg-white dark:bg-[#131A17] p-5 space-y-4">
-              {!recording && liveTranscript && (
-                <div className="rounded-2xl bg-[#F4F7F4] dark:bg-[#19221E] px-4 py-3 space-y-1">
-                  <p className="text-[11px] font-semibold text-[#0F5132] dark:text-[#7BC49A]">
-                    Transkripsi Terakhir
-                  </p>
-                  <p dir="rtl" className="font-arabic text-xl text-start text-[#17211C] dark:text-[#EEF2EE] min-h-[26px]">
-                    {liveTranscript}
-                  </p>
+            {/* Local Self-Recording & Send to Teacher Review Queue */}
+            <div className="grid sm:grid-cols-2 gap-4">
+              <div className="rounded-3xl border border-[#DCE3DD] dark:border-[#24302A] bg-white dark:bg-[#131A17] p-5 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-sm font-semibold text-[#17211C] dark:text-[#EEF2EE]">
+                    Rekam Setoran Mandiri
+                  </h3>
+                  {!recording ? (
+                    <button
+                      onClick={startSelfRecording}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-[#0F5132] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#0B3E26]"
+                    >
+                      <Mic className="w-3.5 h-3.5" />
+                      <span>Rekam</span>
+                    </button>
+                  ) : (
+                    <button
+                      onClick={stopRecording}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-700"
+                    >
+                      <Square className="w-3 h-3 fill-current" />
+                      <span>Stop (00:{String(elapsedSeconds).padStart(2, '0')})</span>
+                    </button>
+                  )}
                 </div>
-              )}
-
-              {recordedUrl && !recording && (
-                <div className="rounded-2xl border border-[#E6ECE7] dark:border-[#1E2823] p-3 space-y-1.5">
-                  <p className="text-[11px] font-semibold text-[#5E6E66] dark:text-[#8FA097]">Putar Ulang Setoran Anda</p>
+                <p className="text-[11px] text-[#5E6E66] dark:text-[#8FA097]">
+                  Audio tersimpan lokal di perangkat untuk cek hafalan pribadi.
+                </p>
+                {recordedUrl && !recording && (
                   <audio controls src={recordedUrl} className="w-full h-9" />
+                )}
+              </div>
+
+              <form
+                onSubmit={handleSubmitToTeacher}
+                className="rounded-3xl border border-[#DCE3DD] dark:border-[#24302A] bg-white dark:bg-[#131A17] p-5 space-y-3"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-sm font-semibold text-[#17211C] dark:text-[#EEF2EE]">
+                    Kirim Setoran ke Guru
+                  </h3>
+                  <span className="text-[11px] font-mono text-[#5E6E66] dark:text-[#8FA097]">
+                    QS. {engineSurahName}:{engineAyahNum}
+                  </span>
                 </div>
-              )}
-
-              {analysisError && (
-                <div className="rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 p-3 text-xs text-rose-700 dark:text-rose-300 flex items-start gap-2">
-                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                  <span>{analysisError}</span>
-                </div>
-              )}
-
-              {evaluation && (
-                <div className="pt-4 border-t border-[#DCE3DD] dark:border-[#24302A] space-y-4">
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                    {[
-                      { label: 'Skor Total', val: evaluation.overallScore, highlight: true },
-                      { label: 'Makhraj', val: evaluation.makhrajScore, highlight: false },
-                      { label: 'Tajwid', val: evaluation.tajwidScore, highlight: false },
-                      { label: 'Kelancaran', val: evaluation.fluencyScore, highlight: false },
-                    ].map((s) => (
-                      <div key={s.label} className="rounded-2xl bg-[#F4F7F4] dark:bg-[#19221E] p-3 text-center">
-                        <p className="text-[11px] text-[#5E6E66] dark:text-[#8FA097]">{s.label}</p>
-                        <p
-                          className={`text-2xl font-mono font-semibold tabular-nums mt-0.5 ${
-                            s.highlight ? 'text-[#0F5132] dark:text-[#7BC49A]' : 'text-[#17211C] dark:text-[#EEF2EE]'
-                          }`}
-                        >
-                          {s.val}
-                        </p>
-                      </div>
-                    ))}
-                  </div>
-
-                  {transcription && (
-                    <p className="text-xs text-[#4F5E56] dark:text-[#9FB0A7]">
-                      Terdeteksi AI:{' '}
-                      <span dir="rtl" className="font-arabic text-lg text-[#17211C] dark:text-[#EEF2EE]">
-                        {transcription}
-                      </span>
-                    </p>
-                  )}
-
-                  <p className="text-xs sm:text-sm text-[#314038] dark:text-[#C4D3CB] leading-relaxed">
-                    {evaluation.summary}
+                {submitClassOptions.length === 0 ? (
+                  <p className="text-xs text-[#5E6E66] dark:text-[#8FA097]">
+                    Gabung atau buat kelas di menu <strong>Kelas</strong> untuk mengirim setoran ke guru.
                   </p>
-
-                  {evaluation.corrections?.length > 0 && (
-                    <div className="divide-y divide-[#DCE3DD] dark:divide-[#24302A] border-t border-b border-[#DCE3DD] dark:border-[#24302A]">
-                      {evaluation.corrections.map((c, idx) => (
-                        <div key={idx} className="py-2.5 flex items-start justify-between gap-3 text-xs">
-                          <div>
-                            <span dir="rtl" className="font-arabic text-lg me-2">{c.segment}</span>
-                            <strong className="text-[#17211C] dark:text-[#EEF2EE]">{c.rule}</strong>
-                            <p className="text-[#4F5E56] dark:text-[#9FB0A7] mt-0.5">{c.tip}</p>
-                          </div>
-                          <span
-                            className={`font-semibold whitespace-nowrap shrink-0 ${
-                              c.status === 'baik'
-                                ? 'text-emerald-700 dark:text-emerald-400'
-                                : c.status === 'koreksi'
-                                  ? 'text-rose-700 dark:text-rose-400'
-                                  : 'text-amber-700 dark:text-amber-400'
-                            }`}
-                          >
-                            {c.status === 'baik' ? 'Sudah baik' : c.status === 'koreksi' ? 'Koreksi' : 'Perhatikan'}
-                          </span>
-                        </div>
+                ) : (
+                  <>
+                    <select
+                      value={targetClassId}
+                      onChange={(e) => setTargetClassId(e.target.value)}
+                      className="w-full rounded-xl border border-[#CFD8D1] dark:border-[#2C3A33] bg-[#FAFBF9] dark:bg-[#0D1210] px-3 py-2 text-xs"
+                    >
+                      {submitClassOptions.map((c) => (
+                        <option key={c.classId} value={c.classId}>
+                          {c.className}
+                        </option>
                       ))}
-                    </div>
-                  )}
-
-                  <p className="text-xs text-[#4F5E56] dark:text-[#9FB0A7]">
-                    <strong className="text-[#17211C] dark:text-[#EEF2EE]">Latihan berikutnya:</strong>{' '}
-                    {evaluation.nextDrill}
+                    </select>
+                    <input
+                      type="text"
+                      maxLength={240}
+                      value={studentNote}
+                      onChange={(e) => setStudentNote(e.target.value)}
+                      placeholder="Catatan hafalan (opsional)"
+                      className="w-full rounded-xl border border-[#CFD8D1] dark:border-[#2C3A33] bg-[#FAFBF9] dark:bg-[#0D1210] px-3 py-2 text-xs"
+                    />
+                    <button
+                      type="submit"
+                      disabled={submitting}
+                      className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#0F5132] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#0B3E26] disabled:opacity-50"
+                    >
+                      <Send className="w-3.5 h-3.5" />
+                      <span>{submitting ? 'Mengirim...' : 'Kirim ke Antrean Guru'}</span>
+                    </button>
+                  </>
+                )}
+                {submitMsg && (
+                  <p
+                    className={`text-[11px] flex items-center gap-1.5 ${
+                      submitMsg.ok ? 'text-[#0F5132] dark:text-[#7BC49A]' : 'text-rose-600 dark:text-rose-400'
+                    }`}
+                  >
+                    {submitMsg.ok && <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />}
+                    <span>{submitMsg.text}</span>
                   </p>
-                </div>
-              )}
+                )}
+              </form>
             </div>
           </div>
 
@@ -1248,57 +947,201 @@ export const TahfidzView: React.FC = () => {
               </div>
             </div>
 
-            <div className="rounded-3xl border border-[#DCE3DD] dark:border-[#24302A] bg-white dark:bg-[#131A17] p-5 space-y-3">
-              <div className="flex items-center justify-between">
-                <h2 className="text-sm font-semibold text-[#17211C] dark:text-[#EEF2EE]">
-                  Antrean Murojaah ({tahfidzItems.length})
-                </h2>
-                <span className="text-xs text-[#5E6E66] dark:text-[#8FA097] tabular-nums">
-                  {dueItems.length} jatuh tempo
-                </span>
-              </div>
+            {(() => {
+              const qc =
+                language === 'en'
+                  ? {
+                      title: 'Review Queue',
+                      dueCount: `${dueItems.length} due`,
+                      all: 'All',
+                      due: 'Due Today',
+                      mutqin: 'Mutqin',
+                      emptyAll: 'Add verses above or from Tafhim to build your automatic review schedule.',
+                      emptyFilter: 'No verses match this filter yet.',
+                      stageLabel: { baru: 'New', proses: 'Learning', kuat: 'Strong', mutqin: 'Mutqin' },
+                      overdue: 'Overdue',
+                      dueToday: 'Due today',
+                      nextPrefix: 'Next',
+                      deleteAria: 'Remove from queue',
+                      deletedToast: 'Removed from review queue.',
+                    }
+                  : language === 'ar'
+                    ? {
+                        title: 'قائمة المراجعة',
+                        dueCount: `${dueItems.length} مستحق`,
+                        all: 'الكل',
+                        due: 'مستحق اليوم',
+                        mutqin: 'متقن',
+                        emptyAll: 'أضف آيات من الأعلى أو من صفحة التفهيم لجدولة المراجعة التلقائية.',
+                        emptyFilter: 'لا توجد آيات مطابقة لهذا التصنيف حالياً.',
+                        stageLabel: { baru: 'جديد', proses: 'قيد الحفظ', kuat: 'قوي', mutqin: 'متقن' },
+                        overdue: 'متأخر',
+                        dueToday: 'مستحق اليوم',
+                        nextPrefix: 'المراجعة',
+                        deleteAria: 'حذف من القائمة',
+                        deletedToast: 'تم حذف الآية من قائمة المراجعة.',
+                      }
+                    : {
+                        title: 'Antrean Murojaah',
+                        dueCount: `${dueItems.length} jatuh tempo`,
+                        all: 'Semua',
+                        due: 'Jatuh Tempo',
+                        mutqin: 'Mutqin',
+                        emptyAll: 'Tambahkan ayat dari atas atau dari menu Tafhim untuk jadwal murojaah otomatis.',
+                        emptyFilter: 'Belum ada ayat pada filter ini.',
+                        stageLabel: { baru: 'Baru', proses: 'Proses', kuat: 'Kuat', mutqin: 'Mutqin' },
+                        overdue: 'Terlewat',
+                        dueToday: 'Hari ini',
+                        nextPrefix: 'Ulang',
+                        deleteAria: 'Hapus dari antrean',
+                        deletedToast: 'Ayat dihapus dari antrean murojaah.',
+                      };
+              const stageKeys: Array<'baru' | 'proses' | 'kuat' | 'mutqin'> = ['baru', 'proses', 'kuat', 'mutqin'];
+              const filterTabs: Array<{ id: 'all' | 'due' | 'mutqin'; label: string; count: number }> = [
+                { id: 'all', label: qc.all, count: tahfidzItems.length },
+                { id: 'due', label: qc.due, count: dueItems.length },
+                { id: 'mutqin', label: qc.mutqin, count: stageCounts.mutqin },
+              ];
 
-              {tahfidzItems.length === 0 ? (
-                <p className="text-xs sm:text-sm text-[#5E6E66] dark:text-[#8FA097] py-3">
-                  Tambahkan ayat dari atas atau dari menu Tafhim untuk jadwal murojaah otomatis.
-                </p>
-              ) : (
-                <div className="divide-y divide-[#DCE3DD] dark:divide-[#24302A] max-h-[380px] overflow-y-auto">
-                  {tahfidzItems.map((item) => (
-                    <button
-                      key={item.id}
-                      onClick={() => {
-                        setActiveReviewId(item.id);
-                        setScope('ayat');
-                        setSelectedSurah(item.surahNumber);
-                        setSelectedAyahNum(item.ayahNumber);
-                        setHideMode('full');
-                      }}
-                      className={`w-full py-3 px-2.5 flex items-center justify-between text-start transition-colors rounded-xl ${
-                        activeReviewId === item.id
-                          ? 'bg-[#E8F1EC] dark:bg-[#173024]'
-                          : 'hover:bg-black/[0.03] dark:hover:bg-white/[0.03]'
+              return (
+                <div className="rounded-3xl border border-[#DCE3DD] dark:border-[#24302A] bg-white dark:bg-[#131A17] p-5 space-y-3.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <h2 className="text-sm font-semibold text-[#17211C] dark:text-[#EEF2EE]">
+                      {qc.title} ({tahfidzItems.length})
+                    </h2>
+                    <span
+                      className={`text-xs font-medium tabular-nums ${
+                        dueItems.length > 0
+                          ? 'text-amber-700 dark:text-amber-300'
+                          : 'text-[#5E6E66] dark:text-[#8FA097]'
                       }`}
                     >
-                      <div>
-                        <p className="text-sm font-semibold text-[#17211C] dark:text-[#EEF2EE]">
-                          QS. {item.surahName}{' '}
-                          <span className="font-arabic text-base text-[#A67C35] dark:text-[#DFC27D]">
-                            {formatAyahMarker(item.ayahNumber)}
-                          </span>
+                      {qc.dueCount}
+                    </span>
+                  </div>
+
+                  {/* Stage summary counters */}
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {stageKeys.map((key) => (
+                      <div
+                        key={key}
+                        className="rounded-xl bg-[#F4F7F4] dark:bg-[#18211D] px-2 py-1.5 text-center"
+                      >
+                        <p className="text-xs font-semibold tabular-nums text-[#17211C] dark:text-[#EEF2EE]">
+                          {stageCounts[key]}
                         </p>
-                        <p className="text-[11px] text-[#5E6E66] dark:text-[#8FA097] capitalize">
-                          Tahap {item.stage} · Ulang {item.nextReviewDate}
+                        <p className="text-[10px] text-[#5E6E66] dark:text-[#8FA097] truncate">
+                          {qc.stageLabel[key]}
                         </p>
                       </div>
-                      <span className="text-xs font-mono tabular-nums text-[#0F5132] dark:text-[#7BC49A]">
-                        {item.reviewCount}x
-                      </span>
-                    </button>
-                  ))}
+                    ))}
+                  </div>
+
+                  {/* Filter tabs */}
+                  <div className="flex items-center gap-1 rounded-xl bg-[#F1F5F2] dark:bg-[#0E1411] p-1">
+                    {filterTabs.map((ft) => (
+                      <button
+                        key={ft.id}
+                        type="button"
+                        onClick={() => setQueueFilter(ft.id)}
+                        className={`flex-1 rounded-lg px-2 py-1.5 text-[11px] font-medium transition-colors whitespace-nowrap tabular-nums ${
+                          queueFilter === ft.id
+                            ? 'bg-white dark:bg-[#1B2621] text-[#0F5132] dark:text-[#7BC49A] shadow-xs'
+                            : 'text-[#5E6E66] dark:text-[#8FA097] hover:text-[#17211C] dark:hover:text-[#EEF2EE]'
+                        }`}
+                      >
+                        {ft.label} ({ft.count})
+                      </button>
+                    ))}
+                  </div>
+
+                  {tahfidzItems.length === 0 ? (
+                    <p className="text-xs sm:text-sm text-[#5E6E66] dark:text-[#8FA097] py-3">
+                      {qc.emptyAll}
+                    </p>
+                  ) : sortedQueue.length === 0 ? (
+                    <p className="text-xs sm:text-sm text-[#5E6E66] dark:text-[#8FA097] py-3">
+                      {qc.emptyFilter}
+                    </p>
+                  ) : (
+                    <div className="divide-y divide-[#DCE3DD] dark:divide-[#24302A] max-h-[380px] overflow-y-auto">
+                      {sortedQueue.map((item) => {
+                        const isOverdue = item.nextReviewDate < today;
+                        const isDueToday = item.nextReviewDate === today;
+                        return (
+                          <div
+                            key={item.id}
+                            className={`flex items-center gap-1 rounded-xl transition-colors ${
+                              activeReviewId === item.id
+                                ? 'bg-[#E8F1EC] dark:bg-[#173024]'
+                                : 'hover:bg-black/[0.03] dark:hover:bg-white/[0.03]'
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setActiveReviewId(item.id);
+                                setScope('ayat');
+                                setSelectedSurah(item.surahNumber);
+                                setSelectedAyahNum(item.ayahNumber);
+                                setHideMode('full');
+                              }}
+                              className="flex-1 min-w-0 py-3 ps-2.5 pe-1 flex items-center justify-between gap-2 text-start"
+                            >
+                              <div className="min-w-0">
+                                <p className="text-sm font-semibold text-[#17211C] dark:text-[#EEF2EE] truncate">
+                                  QS. {item.surahName}{' '}
+                                  <span className="font-arabic text-base text-[#A67C35] dark:text-[#DFC27D]">
+                                    {formatAyahMarker(item.ayahNumber)}
+                                  </span>
+                                </p>
+                                <p className="text-[11px] text-[#5E6E66] dark:text-[#8FA097] flex flex-wrap items-center gap-1.5">
+                                  <span>{qc.stageLabel[item.stage]}</span>
+                                  <span>·</span>
+                                  {isOverdue ? (
+                                    <span className="font-semibold text-rose-600 dark:text-rose-400">
+                                      {qc.overdue} ({item.nextReviewDate})
+                                    </span>
+                                  ) : isDueToday ? (
+                                    <span className="font-semibold text-amber-700 dark:text-amber-300">
+                                      {qc.dueToday}
+                                    </span>
+                                  ) : (
+                                    <span>
+                                      {qc.nextPrefix} {item.nextReviewDate}
+                                    </span>
+                                  )}
+                                </p>
+                              </div>
+                              <span className="text-xs font-mono tabular-nums text-[#0F5132] dark:text-[#7BC49A] shrink-0">
+                                {item.reviewCount}x
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                if (activeReviewId === item.id) {
+                                  setActiveReviewId(null);
+                                }
+                                void deleteTahfidzItem(item.id).then(() => {
+                                  showToast(qc.deletedToast);
+                                });
+                              }}
+                              aria-label={qc.deleteAria}
+                              title={qc.deleteAria}
+                              className="p-2 me-1 rounded-lg text-[#708077] hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors shrink-0"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
-              )}
-            </div>
+              );
+            })()}
           </div>
         </div>
       ) : (

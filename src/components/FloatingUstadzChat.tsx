@@ -1,13 +1,15 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowUpRight,
+  ExternalLink,
   Loader2,
   MessageCircle,
+  RotateCcw,
   Send,
   Trash2,
   X,
 } from 'lucide-react';
-import { useApp } from '../contexts/AppContext';
+import { useApp, type UstadzSourceItem } from '../contexts/AppContext';
 import { STRINGS } from '../lib/i18n';
 
 interface ChatMessage {
@@ -15,6 +17,8 @@ interface ChatMessage {
   role: 'user' | 'assistant';
   text: string;
   references?: string[];
+  sources?: UstadzSourceItem[];
+  ragStatus?: 'grounded' | 'insufficient_references';
 }
 
 const CHAT_KEY = 'iqraplus_ustadz_quickchat_v1';
@@ -72,6 +76,8 @@ export const FloatingUstadzChat: React.FC = () => {
   const [open, setOpen] = useState(false);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
+  const [elapsedSec, setElapsedSec] = useState(0);
+  const [lastQuestion, setLastQuestion] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>(() => {
     try {
@@ -82,6 +88,15 @@ export const FloatingUstadzChat: React.FC = () => {
     }
   });
   const endRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!loading) {
+      setElapsedSec(0);
+      return;
+    }
+    const id = window.setInterval(() => setElapsedSec((s) => s + 1), 1000);
+    return () => window.clearInterval(id);
+  }, [loading]);
 
   useEffect(() => {
     try {
@@ -101,9 +116,11 @@ export const FloatingUstadzChat: React.FC = () => {
     const q = (raw ?? input).trim();
     if (!q || loading) return;
 
-    const userMsg: ChatMessage = { id: `u_${Date.now()}`, role: 'user', text: q };
-    const nextHistory = [...messages, userMsg];
-    setMessages(nextHistory);
+    setLastQuestion(q);
+    if (!raw || messages[messages.length - 1]?.role !== 'user' || messages[messages.length - 1]?.text !== q) {
+      const userMsg: ChatMessage = { id: `u_${Date.now()}`, role: 'user', text: q };
+      setMessages((prev) => [...prev, userMsg]);
+    }
     setInput('');
     setLoading(true);
     setError(null);
@@ -122,11 +139,30 @@ export const FloatingUstadzChat: React.FC = () => {
       const data = await res.json();
       if (!res.ok) throw new Error(data?.error || 'Gagal memuat jawaban.');
 
+      const safeSources: UstadzSourceItem[] = Array.isArray(data.sources)
+        ? data.sources
+            .filter(
+              (s: unknown): s is UstadzSourceItem =>
+                Boolean(s && typeof (s as UstadzSourceItem).citation === 'string' && typeof (s as UstadzSourceItem).title === 'string')
+            )
+            .map((s: UstadzSourceItem) => ({
+              provider: s.provider,
+              title: s.title,
+              citation: s.citation,
+              url: s.url && /^https:\/\//i.test(s.url) ? s.url : undefined,
+            }))
+        : [];
+
       const reply: ChatMessage = {
         id: `a_${Date.now()}`,
         role: 'assistant',
         text: typeof data.answer === 'string' ? data.answer : '',
         references: Array.isArray(data.references) ? data.references : [],
+        sources: safeSources,
+        ragStatus:
+          data.ragStatus === 'grounded' || data.ragStatus === 'insufficient_references'
+            ? data.ragStatus
+            : undefined,
       };
       setMessages((prev) => [...prev, reply]);
     } catch (err) {
@@ -222,12 +258,36 @@ export const FloatingUstadzChat: React.FC = () => {
                   }`}
                 >
                   <p>{m.text}</p>
-                  {m.references && m.references.length > 0 && (
-                    <div className="mt-2 pt-2 border-t border-[#ECEFEC] dark:border-[#24302A] text-[11px] text-[#0F5132] dark:text-[#7BC49A] space-y-0.5">
-                      {m.references.slice(0, 2).map((r, i) => (
-                        <p key={i}>• {r}</p>
-                      ))}
+                  {m.sources && m.sources.length > 0 ? (
+                    <div className="mt-2 pt-2 border-t border-[#ECEFEC] dark:border-[#24302A] space-y-1">
+                      {m.sources.slice(0, 3).map((src, i) => {
+                        const safeUrl = src.url && /^https:\/\//i.test(src.url) ? src.url : undefined;
+                        return safeUrl ? (
+                          <a
+                            key={i}
+                            href={safeUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="flex items-center justify-between gap-1 text-[11px] text-[#0F5132] dark:text-[#7BC49A] hover:underline"
+                          >
+                            <span className="truncate">{src.title}</span>
+                            <ExternalLink className="w-3 h-3 shrink-0" />
+                          </a>
+                        ) : (
+                          <p key={i} className="text-[11px] text-[#0F5132] dark:text-[#7BC49A] truncate">
+                            • {src.title}
+                          </p>
+                        );
+                      })}
                     </div>
+                  ) : (
+                    m.references && m.references.length > 0 && (
+                      <div className="mt-2 pt-2 border-t border-[#ECEFEC] dark:border-[#24302A] text-[11px] text-[#0F5132] dark:text-[#7BC49A] space-y-0.5">
+                        {m.references.slice(0, 2).map((r, i) => (
+                          <p key={i}>• {r}</p>
+                        ))}
+                      </div>
+                    )
                   )}
                 </div>
               </div>
@@ -235,17 +295,33 @@ export const FloatingUstadzChat: React.FC = () => {
 
             {loading && (
               <div className="flex justify-start">
-                <div className="inline-flex items-center gap-2 rounded-2xl bg-white dark:bg-[#161F1B] border border-[#E3E9E4] dark:border-[#212C27] px-3.5 py-2 text-xs text-[#5E6E66]">
+                <div className="inline-flex items-center gap-2 rounded-2xl bg-white dark:bg-[#161F1B] border border-[#E3E9E4] dark:border-[#212C27] px-3.5 py-2 text-xs text-[#5E6E66] tabular-nums">
                   <Loader2 className="w-3.5 h-3.5 animate-spin text-[#0F5132] dark:text-[#7BC49A]" />
-                  <span>AI Ustadz...</span>
+                  <span>
+                    {language === 'ar'
+                      ? `جارٍ البحث… (${elapsedSec} ث)`
+                      : language === 'en'
+                        ? `Searching sources… (${elapsedSec}s)`
+                        : `Mencari rujukan… (${elapsedSec} dtk)`}
+                  </span>
                 </div>
               </div>
             )}
 
             {error && (
-              <p className="text-[11px] text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/40 rounded-xl px-3 py-2">
-                {error}
-              </p>
+              <div className="flex items-center justify-between gap-2 text-[11px] text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/40 rounded-xl px-3 py-2">
+                <span className="truncate">{error}</span>
+                {lastQuestion && (
+                  <button
+                    type="button"
+                    onClick={() => sendMessage(lastQuestion)}
+                    className="inline-flex items-center gap-1 rounded-md bg-rose-600 text-white px-2 py-1 font-semibold shrink-0 hover:bg-rose-700"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    <span>{language === 'ar' ? 'إعادة' : language === 'en' ? 'Retry' : 'Ulangi'}</span>
+                  </button>
+                )}
+              </div>
             )}
             <div ref={endRef} />
           </div>

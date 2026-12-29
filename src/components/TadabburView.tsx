@@ -1,20 +1,105 @@
 import React, { useState } from 'react';
-import { Trash2, Copy, Pencil } from 'lucide-react';
+import { Copy, Pencil, Trash2 } from 'lucide-react';
 import { useApp, type JournalEntryData } from '../contexts/AppContext';
 import { DAILY_TADABBUR_VERSES } from '../data/quranOffline';
 import { SURAHS } from '../data/surahs';
 import { formatAyahMarker } from '../lib/tajwid';
 
-const MOODS: { key: JournalEntryData['mood']; label: string }[] = [
-  { key: 'syukur', label: 'Syukur' },
-  { key: 'tenang', label: 'Tenang' },
-  { key: 'muhasabah', label: 'Muhasabah' },
-  { key: 'harapan', label: 'Harapan' },
-  { key: 'sabar', label: 'Sabar' },
-];
+const COPY = {
+  id: {
+    eyebrow: '05. Tadabbur',
+    title: 'Renungan Harian & Jurnal Ayat',
+    subtitle: 'Hentikan sejenak rutinitas, renungi pesan ayat hari ini, lalu abadikan komitmen amal pribadi Anda.',
+    todayPrompt: 'Prompt Hari Ini',
+    editHeading: 'Edit Catatan Jurnal',
+    newHeading: 'Tulis Refleksi Baru',
+    titlePlaceholder: 'Judul singkat renungan...',
+    reflectionPlaceholder: 'Tuliskan pesan yang menyentuh hati Anda...',
+    actionPlaceholder: 'Langkah amal kecil hari ini (opsional)',
+    updateBtn: 'Perbarui Catatan',
+    saveBtn: 'Simpan Jurnal',
+    cancelBtn: 'Batal',
+    archiveTitle: 'Arsip Jurnal',
+    all: 'Semua',
+    empty: 'Belum ada catatan refleksi untuk filter ini.',
+    copied: 'Refleksi disalin.',
+    actionPrefix: 'Langkah amal:',
+    copyAria: 'Salin',
+    editAria: 'Edit',
+    deleteAria: 'Hapus',
+    moods: {
+      syukur: 'Syukur',
+      tenang: 'Tenang',
+      muhasabah: 'Muhasabah',
+      harapan: 'Harapan',
+      sabar: 'Sabar',
+    },
+  },
+  en: {
+    eyebrow: '05. Tadabbur',
+    title: 'Daily Reflection & Ayah Journal',
+    subtitle: "Pause your routine, reflect on today's verse, and record one practical personal commitment.",
+    todayPrompt: "Today's Prompt",
+    editHeading: 'Edit Journal Entry',
+    newHeading: 'Write New Reflection',
+    titlePlaceholder: 'Short reflection title...',
+    reflectionPlaceholder: 'Write what resonated with your heart...',
+    actionPlaceholder: 'Small action step for today (optional)',
+    updateBtn: 'Update Entry',
+    saveBtn: 'Save Journal',
+    cancelBtn: 'Cancel',
+    archiveTitle: 'Journal Archive',
+    all: 'All',
+    empty: 'No reflection entries for this filter yet.',
+    copied: 'Reflection copied.',
+    actionPrefix: 'Action step:',
+    copyAria: 'Copy',
+    editAria: 'Edit',
+    deleteAria: 'Delete',
+    moods: {
+      syukur: 'Gratitude',
+      tenang: 'Calm',
+      muhasabah: 'Self-check',
+      harapan: 'Hope',
+      sabar: 'Patience',
+    },
+  },
+  ar: {
+    eyebrow: '٠٥. التدبّر',
+    title: 'تأملات يومية ومفكرة الآيات',
+    subtitle: 'توقّف قليلاً، وتدبّر رسالة آية اليوم، ثم دوّن خطوة عملية قريبة من قلبك.',
+    todayPrompt: 'تأمل اليوم',
+    editHeading: 'تعديل التدوينة',
+    newHeading: 'كتابة تأمل جديد',
+    titlePlaceholder: 'عنوان مختصر للتأمل...',
+    reflectionPlaceholder: 'دوّن المعنى الذي لامس قلبك...',
+    actionPlaceholder: 'خطوة عمل يسيرة لليوم (اختياري)',
+    updateBtn: 'تحديث التدوينة',
+    saveBtn: 'حفظ التدوينة',
+    cancelBtn: 'إلغاء',
+    archiveTitle: 'أرشيف المفكرة',
+    all: 'الكل',
+    empty: 'لا توجد تدوينات مطابقة لهذا التصنيف بعد.',
+    copied: 'تم نسخ التأمل.',
+    actionPrefix: 'خطوة العمل:',
+    copyAria: 'نسخ',
+    editAria: 'تعديل',
+    deleteAria: 'حذف',
+    moods: {
+      syukur: 'شكر',
+      tenang: 'سكينة',
+      muhasabah: 'محاسبة',
+      harapan: 'رجاء',
+      sabar: 'صبر',
+    },
+  },
+} as const;
+
+const MOOD_KEYS: JournalEntryData['mood'][] = ['syukur', 'tenang', 'muhasabah', 'harapan', 'sabar'];
 
 export const TadabburView: React.FC = () => {
-  const { journals, saveJournal, deleteJournal, addXp, showToast } = useApp();
+  const { language, journals, saveJournal, deleteJournal, addXp, showToast } = useApp();
+  const c = COPY[language];
   const daily = DAILY_TADABBUR_VERSES[new Date().getDate() % DAILY_TADABBUR_VERSES.length];
 
   const [filterMood, setFilterMood] = useState<'all' | JournalEntryData['mood']>('all');
@@ -64,19 +149,17 @@ export const TadabburView: React.FC = () => {
   return (
     <div className="space-y-8 pb-10">
       <div>
-        <p className="text-xs font-medium text-[#0F5132] dark:text-[#7BC49A]">05. Tadabbur</p>
+        <p className="text-xs font-medium text-[#0F5132] dark:text-[#7BC49A]">{c.eyebrow}</p>
         <h1 className="mt-1 text-3xl font-semibold tracking-tight text-[#17211C] dark:text-[#EEF2EE]">
-          Renungan Harian &amp; Jurnal Ayat
+          {c.title}
         </h1>
-        <p className="mt-1.5 text-sm text-[#4F5E56] dark:text-[#9FB0A7]">
-          Hentikan sejenak rutinitas, renungi pesan ayat hari ini, lalu abadikan komitmen amal pribadi Anda.
-        </p>
+        <p className="mt-1.5 text-sm text-[#4F5E56] dark:text-[#9FB0A7]">{c.subtitle}</p>
       </div>
 
       {/* Daily Verse Prompt */}
       <section className="rounded-2xl bg-[#0F5132] text-white p-6 sm:p-8 space-y-4">
         <p className="text-xs text-white/75">
-          Prompt Hari Ini · QS. {daily.surahName} : {daily.ayahNumber}
+          {c.todayPrompt} · QS. {daily.surahName} : {daily.ayahNumber}
         </p>
         <p dir="rtl" className="font-arabic text-3xl sm:text-4xl text-right leading-[2.2]">
           {daily.arabic}{' '}
@@ -95,7 +178,7 @@ export const TadabburView: React.FC = () => {
           className="lg:col-span-5 rounded-2xl border border-[#DCE3DD] dark:border-[#24302A] bg-white dark:bg-[#131A17] p-6 space-y-4"
         >
           <h2 className="text-base font-semibold text-[#17211C] dark:text-[#EEF2EE]">
-            {editingId ? 'Edit Catatan Jurnal' : 'Tulis Refleksi Baru'}
+            {editingId ? c.editHeading : c.newHeading}
           </h2>
 
           <div className="grid grid-cols-3 gap-3">
@@ -105,7 +188,9 @@ export const TadabburView: React.FC = () => {
               className="col-span-2 rounded-lg border border-[#CFD8D1] dark:border-[#2C3A33] bg-[#FAFBF9] dark:bg-[#0D1210] px-3 py-2 text-sm"
             >
               {SURAHS.map((s) => (
-                <option key={s.number} value={s.number}>{s.number}. {s.name}</option>
+                <option key={s.number} value={s.number}>
+                  {s.number}. {s.name}
+                </option>
               ))}
             </select>
             <input
@@ -124,23 +209,23 @@ export const TadabburView: React.FC = () => {
             maxLength={140}
             value={title}
             onChange={(e) => setTitle(e.target.value)}
-            placeholder="Judul singkat renungan..."
+            placeholder={c.titlePlaceholder}
             className="w-full rounded-lg border border-[#CFD8D1] dark:border-[#2C3A33] bg-[#FAFBF9] dark:bg-[#0D1210] px-3.5 py-2 text-sm"
           />
 
           <div className="flex flex-wrap gap-1.5">
-            {MOODS.map((m) => (
+            {MOOD_KEYS.map((key) => (
               <button
                 type="button"
-                key={m.key}
-                onClick={() => setMood(m.key)}
+                key={key}
+                onClick={() => setMood(key)}
                 className={`px-3 py-1.5 text-xs font-medium rounded-md border transition-colors ${
-                  mood === m.key
+                  mood === key
                     ? 'border-[#0F5132] bg-[#E8F1EC] dark:bg-[#173024] text-[#0F5132] dark:text-[#8AD1A8]'
                     : 'border-[#DCE3DD] dark:border-[#24302A] text-[#4F5E56] dark:text-[#9FB0A7]'
                 }`}
               >
-                {m.label}
+                {c.moods[key]}
               </button>
             ))}
           </div>
@@ -151,7 +236,7 @@ export const TadabburView: React.FC = () => {
             maxLength={2000}
             value={reflection}
             onChange={(e) => setReflection(e.target.value)}
-            placeholder="Tuliskan pesan yang menyentuh hati Anda..."
+            placeholder={c.reflectionPlaceholder}
             className="w-full rounded-lg border border-[#CFD8D1] dark:border-[#2C3A33] bg-[#FAFBF9] dark:bg-[#0D1210] px-3.5 py-2.5 text-sm leading-relaxed"
           />
 
@@ -160,7 +245,7 @@ export const TadabburView: React.FC = () => {
             maxLength={500}
             value={actionStep}
             onChange={(e) => setActionStep(e.target.value)}
-            placeholder="Langkah amal kecil hari ini (opsional)"
+            placeholder={c.actionPlaceholder}
             className="w-full rounded-lg border border-[#CFD8D1] dark:border-[#2C3A33] bg-[#FAFBF9] dark:bg-[#0D1210] px-3.5 py-2 text-sm"
           />
 
@@ -169,7 +254,7 @@ export const TadabburView: React.FC = () => {
               type="submit"
               className="flex-1 py-2.5 rounded-lg bg-[#0F5132] text-white text-sm font-medium hover:bg-[#0B3E26] transition-colors"
             >
-              {editingId ? 'Perbarui Catatan' : 'Simpan Jurnal'}
+              {editingId ? c.updateBtn : c.saveBtn}
             </button>
             {editingId && (
               <button
@@ -182,7 +267,7 @@ export const TadabburView: React.FC = () => {
                 }}
                 className="px-4 py-2.5 rounded-lg border border-[#CFD8D1] dark:border-[#2C3A33] text-sm"
               >
-                Batal
+                {c.cancelBtn}
               </button>
             )}
           </div>
@@ -192,22 +277,26 @@ export const TadabburView: React.FC = () => {
         <div className="lg:col-span-7 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <h2 className="text-base font-semibold text-[#17211C] dark:text-[#EEF2EE]">
-              Arsip Jurnal ({filtered.length})
+              {c.archiveTitle} ({filtered.length})
             </h2>
             <div className="flex flex-wrap gap-1 p-1 rounded-lg bg-[#E9EEEA] dark:bg-[#19221E]">
               <button
                 onClick={() => setFilterMood('all')}
-                className={`px-2.5 py-1 text-xs rounded-md ${filterMood === 'all' ? 'bg-white dark:bg-[#0D1210] shadow-sm font-medium' : 'text-[#4F5E56]'}`}
+                className={`px-2.5 py-1 text-xs rounded-md ${
+                  filterMood === 'all' ? 'bg-white dark:bg-[#0D1210] shadow-sm font-medium' : 'text-[#4F5E56]'
+                }`}
               >
-                Semua
+                {c.all}
               </button>
-              {MOODS.map((m) => (
+              {MOOD_KEYS.map((key) => (
                 <button
-                  key={m.key}
-                  onClick={() => setFilterMood(m.key)}
-                  className={`px-2.5 py-1 text-xs rounded-md ${filterMood === m.key ? 'bg-white dark:bg-[#0D1210] shadow-sm font-medium' : 'text-[#4F5E56]'}`}
+                  key={key}
+                  onClick={() => setFilterMood(key)}
+                  className={`px-2.5 py-1 text-xs rounded-md ${
+                    filterMood === key ? 'bg-white dark:bg-[#0D1210] shadow-sm font-medium' : 'text-[#4F5E56]'
+                  }`}
                 >
-                  {m.label}
+                  {c.moods[key]}
                 </button>
               ))}
             </div>
@@ -215,7 +304,7 @@ export const TadabburView: React.FC = () => {
 
           {filtered.length === 0 ? (
             <div className="rounded-2xl border border-[#DCE3DD] dark:border-[#24302A] bg-white dark:bg-[#131A17] p-8 text-center text-sm text-[#5E6E66] dark:text-[#8FA097]">
-              Belum ada catatan refleksi untuk filter ini.
+              {c.empty}
             </div>
           ) : (
             <div className="space-y-4">
@@ -226,8 +315,9 @@ export const TadabburView: React.FC = () => {
                 >
                   <div className="flex items-start justify-between gap-3">
                     <div>
-                      <p className="text-xs text-[#5E6E66] dark:text-[#8FA097] capitalize">
-                        QS. {j.surahName} : {j.ayahNumber} · {j.mood}{j.dateDisplay ? ` · ${j.dateDisplay}` : ''}
+                      <p className="text-xs text-[#5E6E66] dark:text-[#8FA097]">
+                        QS. {j.surahName} : {j.ayahNumber} · {c.moods[j.mood]}
+                        {j.dateDisplay ? ` · ${j.dateDisplay}` : ''}
                       </p>
                       <h3 className="mt-1 text-base font-semibold text-[#17211C] dark:text-[#EEF2EE]">
                         {j.title}
@@ -236,24 +326,26 @@ export const TadabburView: React.FC = () => {
                     <div className="flex items-center gap-1 shrink-0">
                       <button
                         onClick={() => {
-                          navigator.clipboard?.writeText(`${j.title}\nQS. ${j.surahName}:${j.ayahNumber}\n\n${j.reflection}`);
-                          showToast('Refleksi disalin.');
+                          navigator.clipboard?.writeText(
+                            `${j.title}\nQS. ${j.surahName}:${j.ayahNumber}\n\n${j.reflection}`
+                          );
+                          showToast(c.copied);
                         }}
-                        aria-label="Salin"
+                        aria-label={c.copyAria}
                         className="p-1.5 rounded-lg text-[#5E6E66] hover:bg-black/5 dark:hover:bg-white/5"
                       >
                         <Copy className="w-4 h-4" />
                       </button>
                       <button
                         onClick={() => startEdit(j)}
-                        aria-label="Edit"
+                        aria-label={c.editAria}
                         className="p-1.5 rounded-lg text-[#5E6E66] hover:bg-black/5 dark:hover:bg-white/5"
                       >
                         <Pencil className="w-4 h-4" />
                       </button>
                       <button
                         onClick={() => deleteJournal(j.id)}
-                        aria-label="Hapus"
+                        aria-label={c.deleteAria}
                         className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
                       >
                         <Trash2 className="w-4 h-4" />
@@ -265,7 +357,7 @@ export const TadabburView: React.FC = () => {
                   </p>
                   {j.actionStep && (
                     <p className="text-xs text-[#0F5132] dark:text-[#7BC49A] pt-2 border-t border-[#ECEFEC] dark:border-[#1E2823]">
-                      Langkah amal: {j.actionStep}
+                      {c.actionPrefix} {j.actionStep}
                     </p>
                   )}
                 </article>

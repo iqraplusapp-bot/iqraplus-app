@@ -2,17 +2,22 @@ import React, { useState } from 'react';
 import {
   Building2,
   CheckCircle2,
+  ClipboardCheck,
+  Clock,
   Copy,
   GraduationCap,
+  Info,
   KeyRound,
   Plus,
   RefreshCw,
+  Send,
   Trash2,
   Users,
   UserCheck,
   BookOpen,
 } from 'lucide-react';
-import { useApp, type AccountRole, type OrganizationItem } from '../contexts/AppContext';
+import { useApp, type AccountRole, type OrganizationItem, type RecitationSubmissionItem } from '../contexts/AppContext';
+import { SURAHS } from '../data/surahs';
 import { STRINGS } from '../lib/i18n';
 
 const ROLE_OPTIONS: {
@@ -46,6 +51,12 @@ export const KelasView: React.FC = () => {
     regenerateClassToken,
     joinClassByToken,
     removeClassMember,
+    mySubmissions,
+    teacherSubmissions,
+    parentSubmissions,
+    submitRecitationForReview,
+    reviewRecitationSubmission,
+    deleteRecitationSubmission,
     showToast,
   } = useApp();
 
@@ -66,6 +77,72 @@ export const KelasView: React.FC = () => {
   const [tokenInput, setTokenInput] = useState('');
   const [joinFeedback, setJoinFeedback] = useState<{ ok: boolean; message: string } | null>(null);
   const [joining, setJoining] = useState(false);
+
+  // Guru review queue state
+  const [queueFilter, setQueueFilter] = useState<'all' | 'pending' | 'reviewed'>('all');
+  const [activeSubId, setActiveSubId] = useState<string | null>(null);
+  const [reviewTagInput, setReviewTagInput] = useState<'mumtaz' | 'jayyid' | 'ulang'>('jayyid');
+  const [reviewNoteInput, setReviewNoteInput] = useState('');
+
+  // Santri manual recitation submission state
+  const [subClassId, setSubClassId] = useState('');
+  const [subSurah, setSubSurah] = useState(1);
+  const [subAyah, setSubAyah] = useState(1);
+  const [subNote, setSubNote] = useState('');
+  const [subFeedback, setSubFeedback] = useState<{ ok: boolean; message: string } | null>(null);
+
+  const sourceBadge = (source: RecitationSubmissionItem['source']) => {
+    if (source === 'nabr') return 'Nabr Live';
+    if (source === 'quranlab') return 'Quran Lab';
+    return 'Manual';
+  };
+
+  const tagStyle = (tag?: RecitationSubmissionItem['reviewTag']) => {
+    if (tag === 'mumtaz') return 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300';
+    if (tag === 'ulang') return 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300';
+    return 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300';
+  };
+
+  const tagLabel = (tag?: RecitationSubmissionItem['reviewTag']) => {
+    if (tag === 'mumtaz') return 'Mumtaz';
+    if (tag === 'ulang') return 'Perlu Ulang';
+    return 'Jayyid';
+  };
+
+  const handleSaveReview = async (submissionId: string) => {
+    await reviewRecitationSubmission(submissionId, reviewTagInput, reviewNoteInput);
+    setActiveSubId(null);
+    setReviewNoteInput('');
+  };
+
+  const handleManualSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const santriClasses = joinedClasses.filter((m) => m.memberRole === 'santri');
+    const chosenClassId = subClassId || santriClasses[0]?.classId || '';
+    if (!chosenClassId) {
+      setSubFeedback({ ok: false, message: 'Gabung kelas terlebih dahulu menggunakan token undangan.' });
+      return;
+    }
+    const meta = SURAHS.find((s) => s.number === subSurah) ?? SURAHS[0];
+    const safeAyah = Math.min(meta.ayahCount, Math.max(1, subAyah));
+    const res = await submitRecitationForReview({
+      classId: chosenClassId,
+      surahNumber: meta.number,
+      ayahNumber: safeAyah,
+      surahName: meta.name,
+      source: 'manual',
+      flagCount: 0,
+      durationSec: 0,
+      studentNote: subNote.trim() || undefined,
+    });
+    setSubFeedback(res);
+    if (res.ok) setSubNote('');
+  };
+
+  const filteredTeacherSubs = teacherSubmissions.filter((s) =>
+    queueFilter === 'all' ? true : s.status === queueFilter
+  );
+  const pendingTeacherCount = teacherSubmissions.filter((s) => s.status === 'pending').length;
 
   const handleCreateOrg = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -385,6 +462,165 @@ export const KelasView: React.FC = () => {
               </div>
             )}
           </section>
+
+          {/* Guru Recitation Review Queue */}
+          <section className="rounded-3xl border border-[#DCE3DD] dark:border-[#24302A] bg-white dark:bg-[#131A17] p-6 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <span className="w-9 h-9 rounded-xl bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 flex items-center justify-center shrink-0">
+                  <ClipboardCheck className="w-4 h-4" />
+                </span>
+                <div>
+                  <h2 className="text-base font-semibold text-[#17211C] dark:text-[#EEF2EE]">
+                    Antrean Koreksi Setoran ({pendingTeacherCount} menunggu)
+                  </h2>
+                  <p className="text-xs text-[#5E6E66] dark:text-[#8FA097]">
+                    Tinjau ringkasan setoran santri dari Tadarus &amp; Tahfidz, lalu berikan tag nilai dan catatan.
+                  </p>
+                </div>
+              </div>
+
+              <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#E9EEEA] dark:bg-[#19221E]">
+                {([
+                  { id: 'all', label: 'Semua' },
+                  { id: 'pending', label: 'Menunggu' },
+                  { id: 'reviewed', label: 'Selesai' },
+                ] as const).map((f) => (
+                  <button
+                    key={f.id}
+                    onClick={() => setQueueFilter(f.id)}
+                    className={`px-3 py-1 rounded-lg text-xs font-semibold transition-colors ${
+                      queueFilter === f.id
+                        ? 'bg-white dark:bg-[#0D1210] text-[#0F5132] dark:text-[#7BC49A] shadow-xs'
+                        : 'text-[#5E6E66] dark:text-[#8FA097]'
+                    }`}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="rounded-2xl bg-[#F4F7F4] dark:bg-[#19221E] px-3.5 py-2.5 flex items-start gap-2 text-[11px] text-[#4F5E56] dark:text-[#9FB0A7]">
+              <Info className="w-3.5 h-3.5 text-[#0F5132] dark:text-[#7BC49A] shrink-0 mt-0.5" />
+              <span>
+                Rekaman audio diputar lokal di perangkat santri. Untuk berbagi berkas audio lintas perangkat ke guru, aktifkan Firebase Storage pada proyek Firebase. Antrean ini menyimpan metadata ayat, sumber mesin, jumlah catatan tajwid, dan evaluasi guru secara realtime.
+              </span>
+            </div>
+
+            {filteredTeacherSubs.length === 0 ? (
+              <p className="text-sm text-[#5E6E66] dark:text-[#8FA097] py-4 text-center">
+                Belum ada setoran pada filter ini.
+              </p>
+            ) : (
+              <div className="divide-y divide-[#ECEFEC] dark:divide-[#1E2823]">
+                {filteredTeacherSubs.map((sub) => {
+                  const isEditing = activeSubId === sub.submissionId;
+                  return (
+                    <div key={sub.submissionId} className="py-4 space-y-3">
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div className="space-y-1 min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <p className="text-sm font-semibold text-[#17211C] dark:text-[#EEF2EE]">
+                              {sub.studentName}
+                            </p>
+                            <span className="text-[11px] font-medium px-2 py-0.5 rounded-md bg-[#E8F1EC] dark:bg-[#173024] text-[#0F5132] dark:text-[#8AD1A8]">
+                              {sourceBadge(sub.source)}
+                            </span>
+                            {sub.status === 'reviewed' && sub.reviewTag && (
+                              <span className={`text-[11px] font-semibold px-2 py-0.5 rounded-md ${tagStyle(sub.reviewTag)}`}>
+                                {tagLabel(sub.reviewTag)}
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-xs text-[#4F5E56] dark:text-[#9FB0A7] tabular-nums">
+                            {sub.className} · <strong>QS. {sub.surahName}:{sub.ayahNumber}</strong> · {sub.dateKey} ·{' '}
+                            {sub.flagCount} catatan tajwid{sub.durationSec > 0 ? ` · ${sub.durationSec}d` : ''}
+                          </p>
+                          {sub.studentNote && (
+                            <p className="text-xs italic text-[#5E6E66] dark:text-[#8FA097]">
+                              Santri: &ldquo;{sub.studentNote}&rdquo;
+                            </p>
+                          )}
+                          {sub.status === 'reviewed' && sub.teacherNote && !isEditing && (
+                            <p className="text-xs text-[#0F5132] dark:text-[#8AD1A8]">
+                              Catatan Guru: {sub.teacherNote}
+                            </p>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            onClick={() => {
+                              if (isEditing) {
+                                setActiveSubId(null);
+                              } else {
+                                setActiveSubId(sub.submissionId);
+                                setReviewTagInput(sub.reviewTag || 'jayyid');
+                                setReviewNoteInput(sub.teacherNote || '');
+                              }
+                            }}
+                            className="px-3 py-1.5 rounded-xl bg-[#0F5132] text-white text-xs font-semibold hover:bg-[#0B3E26]"
+                          >
+                            {isEditing ? 'Tutup' : sub.status === 'reviewed' ? 'Edit Nilai' : 'Beri Nilai'}
+                          </button>
+                          <button
+                            onClick={() => deleteRecitationSubmission(sub.submissionId)}
+                            aria-label="Hapus setoran"
+                            className="p-1.5 rounded-xl text-[#5E6E66] hover:text-rose-600"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
+
+                      {isEditing && (
+                        <div className="rounded-2xl bg-[#F4F7F4] dark:bg-[#19221E] p-3.5 space-y-3">
+                          <div className="flex flex-wrap gap-2">
+                            {([
+                              { id: 'mumtaz', label: 'Mumtaz' },
+                              { id: 'jayyid', label: 'Jayyid' },
+                              { id: 'ulang', label: 'Perlu Ulang' },
+                            ] as const).map((tg) => (
+                              <button
+                                key={tg.id}
+                                type="button"
+                                onClick={() => setReviewTagInput(tg.id)}
+                                className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
+                                  reviewTagInput === tg.id
+                                    ? 'border-[#0F5132] bg-[#0F5132] text-white'
+                                    : 'border-[#CFD8D1] dark:border-[#2C3A33] bg-white dark:bg-[#0D1210]'
+                                }`}
+                              >
+                                {tg.label}
+                              </button>
+                            ))}
+                          </div>
+                          <textarea
+                            rows={2}
+                            maxLength={500}
+                            value={reviewNoteInput}
+                            onChange={(e) => setReviewNoteInput(e.target.value)}
+                            placeholder="Tulis catatan koreksi makhraj, mad, atau penguatan hafalan..."
+                            className="w-full rounded-xl border border-[#CFD8D1] dark:border-[#2C3A33] bg-white dark:bg-[#0D1210] px-3 py-2 text-xs"
+                          />
+                          <div className="flex justify-end">
+                            <button
+                              type="button"
+                              onClick={() => handleSaveReview(sub.submissionId)}
+                              className="px-4 py-1.5 rounded-xl bg-[#0F5132] text-white text-xs font-semibold hover:bg-[#0B3E26]"
+                            >
+                              Simpan Koreksi
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
         </div>
       )}
 
@@ -470,6 +706,114 @@ export const KelasView: React.FC = () => {
               <span>{placementLevel ? `Lanjutkan Ta'lim Jilid ${placementLevel}` : "Ikuti Pre-Test Penempatan Ta'lim"}</span>
             </button>
           </section>
+
+          {/* Santri Manual Submission & History */}
+          <section className="lg:col-span-12 rounded-3xl border border-[#DCE3DD] dark:border-[#24302A] bg-white dark:bg-[#131A17] p-6 space-y-5">
+            <div className="grid lg:grid-cols-12 gap-6 items-start">
+              <form onSubmit={handleManualSubmit} className="lg:col-span-5 space-y-3">
+                <h2 className="text-base font-semibold text-[#17211C] dark:text-[#EEF2EE]">
+                  Kirim Setoran ke Guru
+                </h2>
+                <p className="text-xs text-[#5E6E66] dark:text-[#8FA097]">
+                  Catat ayat yang sudah dibaca atau kirim langsung dari menu Tadarus / Tahfidz agar ringkasan mesin ikut terkirim.
+                </p>
+                {joinedClasses.filter((m) => m.memberRole === 'santri').length > 0 && (
+                  <select
+                    value={subClassId || joinedClasses.filter((m) => m.memberRole === 'santri')[0]?.classId || ''}
+                    onChange={(e) => setSubClassId(e.target.value)}
+                    className="w-full rounded-xl border border-[#CFD8D1] dark:border-[#2C3A33] bg-[#FAFBF9] dark:bg-[#0D1210] px-3 py-2 text-xs"
+                  >
+                    {joinedClasses
+                      .filter((m) => m.memberRole === 'santri')
+                      .map((m) => (
+                        <option key={m.classId} value={m.classId}>{m.className}</option>
+                      ))}
+                  </select>
+                )}
+                <div className="grid grid-cols-3 gap-2">
+                  <select
+                    value={subSurah}
+                    onChange={(e) => setSubSurah(Number(e.target.value))}
+                    className="col-span-2 rounded-xl border border-[#CFD8D1] dark:border-[#2C3A33] bg-[#FAFBF9] dark:bg-[#0D1210] px-3 py-2 text-xs"
+                  >
+                    {SURAHS.map((s) => (
+                      <option key={s.number} value={s.number}>{s.number}. {s.name}</option>
+                    ))}
+                  </select>
+                  <input
+                    type="number"
+                    min={1}
+                    max={286}
+                    value={subAyah}
+                    onChange={(e) => setSubAyah(Number(e.target.value))}
+                    className="rounded-xl border border-[#CFD8D1] dark:border-[#2C3A33] bg-[#FAFBF9] dark:bg-[#0D1210] px-3 py-2 text-xs font-mono tabular-nums"
+                  />
+                </div>
+                <input
+                  type="text"
+                  maxLength={240}
+                  value={subNote}
+                  onChange={(e) => setSubNote(e.target.value)}
+                  placeholder="Catatan singkat untuk guru (opsional)"
+                  className="w-full rounded-xl border border-[#CFD8D1] dark:border-[#2C3A33] bg-[#FAFBF9] dark:bg-[#0D1210] px-3 py-2 text-xs"
+                />
+                <button
+                  type="submit"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#0F5132] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0B3E26]"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  <span>Kirim Setoran</span>
+                </button>
+                {subFeedback && (
+                  <p className={`text-xs ${subFeedback.ok ? 'text-[#0F5132] dark:text-[#7BC49A]' : 'text-rose-600 dark:text-rose-400'}`}>
+                    {subFeedback.message}
+                  </p>
+                )}
+              </form>
+
+              <div className="lg:col-span-7 space-y-3">
+                <h3 className="text-sm font-semibold text-[#17211C] dark:text-[#EEF2EE]">
+                  Riwayat Setoran ke Guru ({mySubmissions.length})
+                </h3>
+                {mySubmissions.length === 0 ? (
+                  <p className="text-xs text-[#5E6E66] dark:text-[#8FA097]">
+                    Belum ada setoran yang dikirim ke guru.
+                  </p>
+                ) : (
+                  <div className="divide-y divide-[#ECEFEC] dark:divide-[#1E2823] max-h-[300px] overflow-y-auto">
+                    {mySubmissions.map((sub) => (
+                      <div key={sub.submissionId} className="py-3 flex flex-wrap items-start justify-between gap-2 text-xs">
+                        <div className="space-y-0.5">
+                          <p className="font-semibold text-[#17211C] dark:text-[#EEF2EE]">
+                            QS. {sub.surahName}:{sub.ayahNumber}{' '}
+                            <span className="font-normal text-[#5E6E66] dark:text-[#8FA097]">· {sub.className}</span>
+                          </p>
+                          <p className="text-[11px] text-[#5E6E66] dark:text-[#8FA097] tabular-nums">
+                            {sub.dateKey} · {sourceBadge(sub.source)} · {sub.flagCount} catatan tajwid
+                          </p>
+                          {sub.teacherNote && (
+                            <p className="text-[11px] text-[#0F5132] dark:text-[#8AD1A8]">
+                              Guru: {sub.teacherNote}
+                            </p>
+                          )}
+                        </div>
+                        {sub.status === 'reviewed' && sub.reviewTag ? (
+                          <span className={`text-[11px] font-semibold px-2 py-0.5 rounded-md ${tagStyle(sub.reviewTag)}`}>
+                            {tagLabel(sub.reviewTag)}
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 text-[11px] text-amber-700 dark:text-amber-300">
+                            <Clock className="w-3 h-3" />
+                            Menunggu
+                          </span>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          </section>
         </div>
       )}
 
@@ -538,6 +882,64 @@ export const KelasView: React.FC = () => {
             <p className="text-xs text-[#5E6E66] dark:text-[#8FA097]">
               Kelas terhubung: {joinedClasses.filter((m) => m.memberRole === 'orangtua').length} kelas.
             </p>
+          </section>
+
+          {/* Parent View: Child Recitation History Feed */}
+          <section className="lg:col-span-12 rounded-3xl border border-[#DCE3DD] dark:border-[#24302A] bg-white dark:bg-[#131A17] p-6 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h2 className="text-base font-semibold text-[#17211C] dark:text-[#EEF2EE]">
+                  Riwayat Bacaan &amp; Setoran Anak ({parentSubmissions.length})
+                </h2>
+                <p className="text-xs text-[#5E6E66] dark:text-[#8FA097]">
+                  Menampilkan setoran ayat, ringkasan tajwid, dan catatan guru dari kelas yang terhubung (tanpa data email pribadi).
+                </p>
+              </div>
+            </div>
+            {joinedClasses.filter((m) => m.memberRole === 'orangtua').length === 0 ? (
+              <p className="text-xs text-[#5E6E66] dark:text-[#8FA097]">
+                Tautkan token kelas anak di atas untuk memantau riwayat setoran secara langsung.
+              </p>
+            ) : parentSubmissions.length === 0 ? (
+              <p className="text-xs text-[#5E6E66] dark:text-[#8FA097]">
+                Belum ada riwayat setoran tercatat di kelas yang terhubung.
+              </p>
+            ) : (
+              <div className="divide-y divide-[#ECEFEC] dark:divide-[#1E2823]">
+                {parentSubmissions.map((sub) => (
+                  <div key={sub.submissionId} className="py-3.5 flex flex-wrap items-start justify-between gap-3 text-xs">
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="text-sm font-semibold text-[#17211C] dark:text-[#EEF2EE]">
+                          {sub.studentName}
+                        </p>
+                        <span className="text-[11px] font-medium px-2 py-0.5 rounded-md bg-[#E8F1EC] dark:bg-[#173024] text-[#0F5132] dark:text-[#8AD1A8]">
+                          {sourceBadge(sub.source)}
+                        </span>
+                      </div>
+                      <p className="text-[#4F5E56] dark:text-[#9FB0A7] tabular-nums">
+                        {sub.dateKey} · {sub.className} · <strong>QS. {sub.surahName}:{sub.ayahNumber}</strong> · {sub.flagCount} catatan tajwid
+                      </p>
+                      {sub.teacherNote && (
+                        <p className="text-[#0F5132] dark:text-[#8AD1A8]">
+                          Catatan Guru: {sub.teacherNote}
+                        </p>
+                      )}
+                    </div>
+                    {sub.status === 'reviewed' && sub.reviewTag ? (
+                      <span className={`text-[11px] font-semibold px-2.5 py-1 rounded-md ${tagStyle(sub.reviewTag)}`}>
+                        {tagLabel(sub.reviewTag)}
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 text-[11px] text-amber-700 dark:text-amber-300">
+                        <Clock className="w-3 h-3" />
+                        Menunggu koreksi guru
+                      </span>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
           </section>
         </div>
       )}

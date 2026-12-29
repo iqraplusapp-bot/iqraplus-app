@@ -84,6 +84,33 @@ export interface ClassMemberItem {
   streakDays: number;
 }
 
+export interface RecitationSubmissionItem {
+  submissionId: string;
+  classId: string;
+  className: string;
+  teacherId: string;
+  studentId: string;
+  studentName: string;
+  surahNumber: number;
+  ayahNumber: number;
+  surahName: string;
+  source: 'quranlab' | 'nabr' | 'manual';
+  flagCount: number;
+  durationSec: number;
+  status: 'pending' | 'reviewed';
+  reviewTag?: 'mumtaz' | 'jayyid' | 'ulang';
+  teacherNote?: string;
+  studentNote?: string;
+  dateKey: string;
+}
+
+export interface WeeklyDayBucket {
+  dateKey: string;
+  label: string;
+  pages: number;
+  submissions: number;
+}
+
 export type IbadahTool =
   | 'jadwal'
   | 'kiblat'
@@ -179,6 +206,26 @@ export interface LeaderboardRow {
   bestQuizScore: number;
 }
 
+export interface UstadzSourceItem {
+  provider: 'quran_foundation' | 'kemenag_tafsir' | 'kalimat' | 'islamic_app';
+  title: string;
+  citation: string;
+  url?: string;
+}
+
+export interface UstadzThreadItem {
+  id: string;
+  topic: string;
+  question: string;
+  answer: string;
+  references: string[];
+  followUps: string[];
+  note: string;
+  ragStatus?: 'grounded' | 'insufficient_references';
+  sources?: UstadzSourceItem[];
+  createdAt: string;
+}
+
 interface AppContextValue {
   view: AppView;
   setView: (v: AppView) => void;
@@ -233,6 +280,10 @@ interface AppContextValue {
   tahfidzItems: TahfidzItemData[];
   addTahfidzItem: (surahNumber: number, surahName: string, ayahNumber: number) => Promise<void>;
   reviewTahfidzItem: (itemId: string, quality: 'ulang' | 'lumayan' | 'lancar') => Promise<void>;
+  deleteTahfidzItem: (itemId: string) => Promise<void>;
+  ustadzThreads: UstadzThreadItem[];
+  saveUstadzThread: (thread: Omit<UstadzThreadItem, 'id' | 'createdAt'> & { createdAt?: string }) => Promise<void>;
+  deleteUstadzThread: (id: string) => Promise<void>;
   bookmarks: BookmarkData[];
   toggleBookmark: (surahNumber: number, surahName: string, ayahNumber: number) => Promise<void>;
   journals: JournalEntryData[];
@@ -259,6 +310,32 @@ interface AppContextValue {
   regenerateClassToken: (classId: string) => Promise<void>;
   joinClassByToken: (token: string, role: 'santri' | 'orangtua') => Promise<{ ok: boolean; message: string }>;
   removeClassMember: (memberId: string) => Promise<void>;
+  mySubmissions: RecitationSubmissionItem[];
+  teacherSubmissions: RecitationSubmissionItem[];
+  parentSubmissions: RecitationSubmissionItem[];
+  submitRecitationForReview: (input: {
+    classId: string;
+    surahNumber: number;
+    ayahNumber: number;
+    surahName: string;
+    source: 'quranlab' | 'nabr' | 'manual';
+    flagCount: number;
+    durationSec: number;
+    studentNote?: string;
+  }) => Promise<{ ok: boolean; message: string }>;
+  reviewRecitationSubmission: (
+    submissionId: string,
+    reviewTag: 'mumtaz' | 'jayyid' | 'ulang',
+    teacherNote: string
+  ) => Promise<void>;
+  deleteRecitationSubmission: (submissionId: string) => Promise<void>;
+  dailyPageTarget: number;
+  setDailyPageTarget: (pages: number) => void;
+  reminderEnabled: boolean;
+  reminderTime: string;
+  setReminderConfig: (enabled: boolean, time: string) => void;
+  todayPagesRead: number;
+  weeklySummary: WeeklyDayBucket[];
   toast: string | null;
   showToast: (msg: string) => void;
 }
@@ -393,8 +470,44 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       return [];
     }
   });
+  const [mySubmissions, setMySubmissions] = useState<RecitationSubmissionItem[]>(() => {
+    try {
+      const raw = localStorage.getItem('iqraplus_my_submissions_v1');
+      return raw ? JSON.parse(raw) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [teacherSubmissions, setTeacherSubmissions] = useState<RecitationSubmissionItem[]>([]);
+  const [parentSubmissions, setParentSubmissions] = useState<RecitationSubmissionItem[]>([]);
+  const [dailyPageTarget, setDailyPageTargetState] = useState<number>(() => {
+    const saved = Number(localStorage.getItem('iqraplus_daily_target_v1') || '2');
+    return Number.isFinite(saved) && saved >= 0.5 && saved <= 20 ? saved : 2;
+  });
+  const [reminderEnabled, setReminderEnabledState] = useState<boolean>(
+    () => localStorage.getItem('iqraplus_reminder_enabled_v1') === 'true'
+  );
+  const [reminderTime, setReminderTimeState] = useState<string>(
+    () => localStorage.getItem('iqraplus_reminder_time_v1') || '05:30'
+  );
   const [bestQuizScore, setBestQuizScore] = useState<number>(() => Number(localCache.bestQuizScore ?? 0));
+  const [ustadzThreads, setUstadzThreads] = useState<UstadzThreadItem[]>(() => {
+    try {
+      const raw = localStorage.getItem('iqraplus_ustadz_threads_v1');
+      return raw ? (JSON.parse(raw) as UstadzThreadItem[]) : [];
+    } catch {
+      return [];
+    }
+  });
   const [toast, setToast] = useState<string | null>(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('iqraplus_ustadz_threads_v1', JSON.stringify(ustadzThreads.slice(0, 40)));
+    } catch {
+      // ignore storage errors
+    }
+  }, [ustadzThreads]);
 
   useEffect(() => {
     try {
@@ -402,10 +515,11 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       localStorage.setItem('iqraplus_my_classes_v1', JSON.stringify(myClasses));
       localStorage.setItem('iqraplus_joined_classes_v1', JSON.stringify(joinedClasses));
       localStorage.setItem('iqraplus_teacher_members_v1', JSON.stringify(teacherClassMembers));
+      localStorage.setItem('iqraplus_my_submissions_v1', JSON.stringify(mySubmissions.slice(0, 60)));
     } catch {
       // ignore storage errors
     }
-  }, [organizations, myClasses, joinedClasses, teacherClassMembers]);
+  }, [organizations, myClasses, joinedClasses, teacherClassMembers, mySubmissions]);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -764,6 +878,59 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
     unsubs.push(
       onSnapshot(
+        query(collection(db, 'users', uid, 'ustadzThreads'), where('ownerId', '==', uid), limit(60)),
+        (snap) => {
+          const list: UstadzThreadItem[] = [];
+          snap.forEach((docSnap) => {
+            const d = docSnap.data();
+            let parsedSources: UstadzSourceItem[] | undefined;
+            if (typeof d.sourcesJson === 'string' && d.sourcesJson.trim()) {
+              try {
+                const raw = JSON.parse(d.sourcesJson);
+                if (Array.isArray(raw)) {
+                  parsedSources = raw.filter(
+                    (s): s is UstadzSourceItem =>
+                      Boolean(s && typeof s.citation === 'string' && typeof s.title === 'string')
+                  );
+                }
+              } catch {
+                // ignore malformed serialized sources
+              }
+            }
+            const createdMs = d.createdAt?.toMillis ? d.createdAt.toMillis() : 0;
+            list.push({
+              id: docSnap.id,
+              topic: String(d.topic ?? 'Umum'),
+              question: String(d.question ?? ''),
+              answer: String(d.answer ?? ''),
+              references: Array.isArray(d.references) ? d.references.map(String) : [],
+              followUps: Array.isArray(d.followUps) ? d.followUps.map(String) : [],
+              note: typeof d.note === 'string' ? d.note : '',
+              ragStatus:
+                d.ragStatus === 'grounded' || d.ragStatus === 'insufficient_references'
+                  ? d.ragStatus
+                  : undefined,
+              sources: parsedSources,
+              createdAt: d.createdAt?.toDate
+                ? d.createdAt.toDate().toLocaleDateString('id-ID', {
+                    day: 'numeric',
+                    month: 'short',
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  })
+                : '',
+              _sortMs: createdMs,
+            } as UstadzThreadItem & { _sortMs: number });
+          });
+          list.sort((a, b) => ((b as { _sortMs?: number })._sortMs ?? 0) - ((a as { _sortMs?: number })._sortMs ?? 0));
+          setUstadzThreads(list);
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, `users/${uid}/ustadzThreads`)
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
         query(collection(db, 'leaderboard'), where('xp', '>=', 0), orderBy('xp', 'desc'), limit(10)),
         (snap) => {
           const list: LeaderboardRow[] = [];
@@ -885,10 +1052,141 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       )
     );
 
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'recitationSubmissions'), where('studentId', '==', uid), limit(50)),
+        (snap) => {
+          const list: RecitationSubmissionItem[] = [];
+          snap.forEach((ds) => {
+            const d = ds.data();
+            list.push({
+              submissionId: d.submissionId || ds.id,
+              classId: d.classId,
+              className: d.className,
+              teacherId: d.teacherId,
+              studentId: d.studentId,
+              studentName: d.studentName,
+              surahNumber: d.surahNumber,
+              ayahNumber: d.ayahNumber,
+              surahName: d.surahName,
+              source: d.source,
+              flagCount: d.flagCount ?? 0,
+              durationSec: d.durationSec ?? 0,
+              status: d.status,
+              reviewTag: d.reviewTag,
+              teacherNote: d.teacherNote,
+              studentNote: d.studentNote,
+              dateKey: d.dateKey,
+            });
+          });
+          list.sort((a, b) => b.dateKey.localeCompare(a.dateKey));
+          setMySubmissions(list);
+        },
+        () => {}
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'recitationSubmissions'), where('teacherId', '==', uid), limit(100)),
+        (snap) => {
+          const list: RecitationSubmissionItem[] = [];
+          snap.forEach((ds) => {
+            const d = ds.data();
+            list.push({
+              submissionId: d.submissionId || ds.id,
+              classId: d.classId,
+              className: d.className,
+              teacherId: d.teacherId,
+              studentId: d.studentId,
+              studentName: d.studentName,
+              surahNumber: d.surahNumber,
+              ayahNumber: d.ayahNumber,
+              surahName: d.surahName,
+              source: d.source,
+              flagCount: d.flagCount ?? 0,
+              durationSec: d.durationSec ?? 0,
+              status: d.status,
+              reviewTag: d.reviewTag,
+              teacherNote: d.teacherNote,
+              studentNote: d.studentNote,
+              dateKey: d.dateKey,
+            });
+          });
+          list.sort((a, b) => {
+            if (a.status !== b.status) return a.status === 'pending' ? -1 : 1;
+            return b.dateKey.localeCompare(a.dateKey);
+          });
+          setTeacherSubmissions(list);
+        },
+        () => {}
+      )
+    );
+
     return () => {
       unsubs.forEach((u) => u());
     };
   }, [authReady, uid]);
+
+  // Parent view listener: subscribe per joined parent classId (enforced by isClassParent rule)
+  const parentClassIdsKey = joinedClasses
+    .filter((m) => m.memberRole === 'orangtua')
+    .map((m) => m.classId)
+    .sort()
+    .join(',');
+
+  useEffect(() => {
+    if (!authReady || !uid || !parentClassIdsKey) {
+      setParentSubmissions([]);
+      return;
+    }
+    const classIds = parentClassIdsKey.split(',').filter(Boolean).slice(0, 10);
+    const byClass = new Map<string, RecitationSubmissionItem[]>();
+    const syncMerged = () => {
+      const merged: RecitationSubmissionItem[] = [];
+      byClass.forEach((arr) => merged.push(...arr));
+      merged.sort((a, b) => b.dateKey.localeCompare(a.dateKey));
+      setParentSubmissions(merged);
+    };
+
+    const unsubs = classIds.map((cid) =>
+      onSnapshot(
+        query(collection(db, 'recitationSubmissions'), where('classId', '==', cid), limit(60)),
+        (snap) => {
+          const list: RecitationSubmissionItem[] = [];
+          snap.forEach((ds) => {
+            const d = ds.data();
+            list.push({
+              submissionId: d.submissionId || ds.id,
+              classId: d.classId,
+              className: d.className,
+              teacherId: d.teacherId,
+              studentId: d.studentId,
+              studentName: d.studentName,
+              surahNumber: d.surahNumber,
+              ayahNumber: d.ayahNumber,
+              surahName: d.surahName,
+              source: d.source,
+              flagCount: d.flagCount ?? 0,
+              durationSec: d.durationSec ?? 0,
+              status: d.status,
+              reviewTag: d.reviewTag,
+              teacherNote: d.teacherNote,
+              studentNote: d.studentNote,
+              dateKey: d.dateKey,
+            });
+          });
+          byClass.set(cid, list);
+          syncMerged();
+        },
+        () => {}
+      )
+    );
+
+    return () => {
+      unsubs.forEach((u) => u());
+    };
+  }, [authReady, uid, parentClassIdsKey]);
 
   const openAuthModal = useCallback(
     (mode: 'signin' | 'signup' = 'signin') => {
@@ -1399,6 +1697,86 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     showToast(`Jadwal murojaah berikutnya dalam ${interval} hari.`);
   };
 
+  const deleteTahfidzItem = async (itemId: string) => {
+    setTahfidzItems((prev) => prev.filter((t) => t.id !== itemId));
+    if (user?.emailVerified) {
+      try {
+        await deleteDoc(doc(db, 'users', user.uid, 'tahfidzItems', itemId));
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `users/${user.uid}/tahfidzItems/${itemId}`);
+      }
+    }
+    showToast('Ayat dihapus dari antrean murojaah.');
+  };
+
+  const saveUstadzThread = async (
+    thread: Omit<UstadzThreadItem, 'id' | 'createdAt'> & { createdAt?: string }
+  ) => {
+    const id = `uz_${Date.now()}`;
+    const safeSources = Array.isArray(thread.sources)
+      ? thread.sources
+          .slice(0, 6)
+          .map((s) => ({
+            provider: s.provider,
+            title: String(s.title ?? '').slice(0, 120),
+            citation: String(s.citation ?? '').slice(0, 200),
+            ...(s.url && /^https:\/\//i.test(s.url) ? { url: s.url.slice(0, 300) } : {}),
+          }))
+      : [];
+    const safeSourcesJson = safeSources.length > 0 ? JSON.stringify(safeSources).slice(0, 4000) : undefined;
+    const displayCreatedAt =
+      thread.createdAt ||
+      new Date().toLocaleDateString('id-ID', {
+        day: 'numeric',
+        month: 'short',
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+    const localItem: UstadzThreadItem = {
+      id,
+      topic: thread.topic.slice(0, 60),
+      question: thread.question.slice(0, 1000),
+      answer: thread.answer.slice(0, 6000),
+      references: thread.references.slice(0, 8).map((r) => r.slice(0, 250)),
+      followUps: thread.followUps.slice(0, 5).map((f) => f.slice(0, 200)),
+      note: (thread.note || '').slice(0, 500),
+      ragStatus: thread.ragStatus,
+      sources: safeSources,
+      createdAt: displayCreatedAt,
+    };
+    setUstadzThreads((prev) => [localItem, ...prev].slice(0, 60));
+
+    if (user?.emailVerified) {
+      try {
+        await setDoc(doc(db, 'users', user.uid, 'ustadzThreads', id), {
+          ownerId: user.uid,
+          topic: localItem.topic,
+          question: localItem.question,
+          answer: localItem.answer,
+          references: localItem.references,
+          followUps: localItem.followUps,
+          ...(localItem.note ? { note: localItem.note } : {}),
+          ...(localItem.ragStatus ? { ragStatus: localItem.ragStatus } : {}),
+          ...(safeSourcesJson ? { sourcesJson: safeSourcesJson } : {}),
+          createdAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `users/${user.uid}/ustadzThreads/${id}`);
+      }
+    }
+  };
+
+  const deleteUstadzThread = async (id: string) => {
+    setUstadzThreads((prev) => prev.filter((t) => t.id !== id));
+    if (user?.emailVerified) {
+      try {
+        await deleteDoc(doc(db, 'users', user.uid, 'ustadzThreads', id));
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `users/${user.uid}/ustadzThreads/${id}`);
+      }
+    }
+  };
+
   const toggleBookmark = async (surahNumber: number, surahName: string, ayahNumber: number) => {
     const id = `bm_${surahNumber}_${ayahNumber}`;
     const exists = bookmarks.some((b) => b.id === id);
@@ -1815,6 +2193,152 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     showToast('Anggota kelas dihapus.');
   };
 
+  const submitRecitationForReview = async (input: {
+    classId: string;
+    surahNumber: number;
+    ayahNumber: number;
+    surahName: string;
+    source: 'quranlab' | 'nabr' | 'manual';
+    flagCount: number;
+    durationSec: number;
+    studentNote?: string;
+  }): Promise<{ ok: boolean; message: string }> => {
+    const joined = joinedClasses.find((m) => m.classId === input.classId);
+    const localOwn = myClasses.find((c) => c.classId === input.classId);
+    const targetClass = joined
+      ? { classId: joined.classId, className: joined.className, teacherId: joined.teacherId }
+      : localOwn
+        ? { classId: localOwn.classId, className: localOwn.name, teacherId: localOwn.teacherId }
+        : null;
+
+    if (!targetClass) {
+      return { ok: false, message: 'Gabung kelas terlebih dahulu di menu Kelas.' };
+    }
+
+    const submissionId = sanitizeId(`sub_${Date.now()}_${Math.floor(Math.random() * 999)}`);
+    const studentId = user?.uid || 'local_learner';
+    const studentName = (user?.displayName || 'Santri iqra+').slice(0, 100);
+    const item: RecitationSubmissionItem = {
+      submissionId,
+      classId: targetClass.classId,
+      className: targetClass.className,
+      teacherId: targetClass.teacherId,
+      studentId,
+      studentName,
+      surahNumber: Math.min(114, Math.max(1, Math.round(input.surahNumber))),
+      ayahNumber: Math.min(286, Math.max(1, Math.round(input.ayahNumber))),
+      surahName: input.surahName.slice(0, 80),
+      source: input.source,
+      flagCount: Math.max(0, Math.min(500, Math.round(input.flagCount))),
+      durationSec: Math.max(0, Math.min(3600, Math.round(input.durationSec))),
+      status: 'pending',
+      ...(input.studentNote?.trim() ? { studentNote: input.studentNote.trim().slice(0, 300) } : {}),
+      dateKey: todayKey(),
+    };
+
+    setMySubmissions((prev) => [item, ...prev]);
+    if (targetClass.teacherId === studentId) {
+      setTeacherSubmissions((prev) => [item, ...prev]);
+    }
+
+    if (user?.emailVerified) {
+      try {
+        await setDoc(doc(db, 'recitationSubmissions', submissionId), {
+          ...item,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        console.warn('Submission sync pending:', err);
+      }
+    }
+
+    showToast(`Setoran QS. ${item.surahName}:${item.ayahNumber} dikirim ke antrean guru.`);
+    return { ok: true, message: `Terkirim ke kelas "${targetClass.className}".` };
+  };
+
+  const reviewRecitationSubmission = async (
+    submissionId: string,
+    reviewTag: 'mumtaz' | 'jayyid' | 'ulang',
+    teacherNote: string
+  ) => {
+    const cleanNote = teacherNote.trim().slice(0, 500);
+    const applyPatch = (arr: RecitationSubmissionItem[]) =>
+      arr.map((s) =>
+        s.submissionId === submissionId
+          ? { ...s, status: 'reviewed' as const, reviewTag, teacherNote: cleanNote }
+          : s
+      );
+    setTeacherSubmissions(applyPatch);
+    setMySubmissions(applyPatch);
+    setParentSubmissions(applyPatch);
+
+    if (user?.emailVerified) {
+      try {
+        await updateDoc(doc(db, 'recitationSubmissions', submissionId), {
+          status: 'reviewed',
+          reviewTag,
+          teacherNote: cleanNote,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        console.warn('Review update pending:', err);
+      }
+    }
+    showToast('Catatan koreksi guru tersimpan.');
+  };
+
+  const deleteRecitationSubmission = async (submissionId: string) => {
+    const strip = (arr: RecitationSubmissionItem[]) => arr.filter((s) => s.submissionId !== submissionId);
+    setTeacherSubmissions(strip);
+    setMySubmissions(strip);
+    setParentSubmissions(strip);
+    if (user?.emailVerified) {
+      try {
+        await deleteDoc(doc(db, 'recitationSubmissions', submissionId));
+      } catch (err) {
+        console.warn('Delete submission pending:', err);
+      }
+    }
+    showToast('Data setoran dihapus.');
+  };
+
+  const setDailyPageTarget = (pages: number) => {
+    const clamped = Math.min(20, Math.max(0.5, Math.round(pages * 2) / 2));
+    setDailyPageTargetState(clamped);
+    localStorage.setItem('iqraplus_daily_target_v1', String(clamped));
+  };
+
+  const setReminderConfig = (enabled: boolean, time: string) => {
+    const safeTime = /^\d{2}:\d{2}$/.test(time) ? time : '05:30';
+    setReminderEnabledState(enabled);
+    setReminderTimeState(safeTime);
+    localStorage.setItem('iqraplus_reminder_enabled_v1', enabled ? 'true' : 'false');
+    localStorage.setItem('iqraplus_reminder_time_v1', safeTime);
+  };
+
+  const today = todayKey();
+  const todayPagesRead = tadarusLogs
+    .filter((l) => l.dateKey === today)
+    .reduce((sum, l) => sum + l.pagesRead, 0);
+
+  const weeklySummary: WeeklyDayBucket[] = (() => {
+    const locale = language === 'ar' ? 'ar-SA' : language === 'en' ? 'en-US' : 'id-ID';
+    const buckets: WeeklyDayBucket[] = [];
+    for (let i = -6; i <= 0; i++) {
+      const d = new Date();
+      d.setDate(d.getDate() + i);
+      const key = d.toISOString().slice(0, 10);
+      const label = d.toLocaleDateString(locale, { weekday: 'short' });
+      const pages = tadarusLogs
+        .filter((l) => l.dateKey === key)
+        .reduce((acc, l) => acc + l.pagesRead, 0);
+      const submissions = mySubmissions.filter((s) => s.dateKey === key).length;
+      buckets.push({ dateKey: key, label, pages, submissions });
+    }
+    return buckets;
+  })();
+
   return (
     <AppContext.Provider
       value={{
@@ -1866,6 +2390,10 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         tahfidzItems,
         addTahfidzItem,
         reviewTahfidzItem,
+        deleteTahfidzItem,
+        ustadzThreads,
+        saveUstadzThread,
+        deleteUstadzThread,
         bookmarks,
         toggleBookmark,
         journals,
@@ -1892,6 +2420,19 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         regenerateClassToken,
         joinClassByToken,
         removeClassMember,
+        mySubmissions,
+        teacherSubmissions,
+        parentSubmissions,
+        submitRecitationForReview,
+        reviewRecitationSubmission,
+        deleteRecitationSubmission,
+        dailyPageTarget,
+        setDailyPageTarget,
+        reminderEnabled,
+        reminderTime,
+        setReminderConfig,
+        todayPagesRead,
+        weeklySummary,
         toast,
         showToast,
       }}

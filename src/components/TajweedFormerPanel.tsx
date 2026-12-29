@@ -24,6 +24,7 @@ interface TajweedFormerPanelProps {
   ayahNumber: number;
   autoRunSample?: boolean;
   contextLabel?: string;
+  onEngineResult?: (result: EngineResult | null, ref: { surahNumber: number; ayahNumber: number }) => void;
 }
 
 const COPY = {
@@ -47,10 +48,10 @@ const COPY = {
     expected: 'Rujukan',
     heard: 'Terdengar',
     unvalidated: 'belum tervalidasi',
-    tutorHeading: 'Tutor AI (Firebase AI Logic)',
+    tutorHeading: 'Tutor AI (OpenRouter Free)',
     tutorNote: 'Menjelaskan hasil mesin TajweedFormer — bukan penilaian ulang atau fatwa.',
     tutorLoading: 'Menyiapkan penjelasan latihan…',
-    tutorUnavailable: 'Tutor AI Logic belum aktif pada proyek Firebase (aktifkan Firebase AI Logic di Firebase Console). Hasil mesin TajweedFormer di atas tetap tersedia penuh.',
+    tutorUnavailable: 'Tutor AI (OpenRouter Free) belum dikonfigurasi di server. Hasil mesin TajweedFormer di atas tetap tersedia penuh.',
   },
   en: {
     title: 'TajweedFormer (On-Device)',
@@ -72,10 +73,10 @@ const COPY = {
     expected: 'Expected',
     heard: 'Heard',
     unvalidated: 'not validated yet',
-    tutorHeading: 'AI Tutor (Firebase AI Logic)',
+    tutorHeading: 'AI Tutor (OpenRouter Free)',
     tutorNote: 'Explains TajweedFormer engine results — not a re-judgement or ruling.',
     tutorLoading: 'Preparing coaching tips…',
-    tutorUnavailable: 'Firebase AI Logic is not enabled in the Firebase Console yet. The TajweedFormer engine results above remain fully available.',
+    tutorUnavailable: 'OpenRouter Free AI Tutor is not configured on the server yet. The TajweedFormer engine results above remain fully available.',
   },
   ar: {
     title: 'TajweedFormer (على الجهاز)',
@@ -97,10 +98,10 @@ const COPY = {
     expected: 'الأصل',
     heard: 'المسموع',
     unvalidated: 'قيد التحقق',
-    tutorHeading: 'المعلّم الذكي (Firebase AI Logic)',
+    tutorHeading: 'المعلّم الذكي (OpenRouter Free)',
     tutorNote: 'يشرح نتائج محرك TajweedFormer فقط دون إعادة تقييم أو إصدار حكم شرعي.',
     tutorLoading: 'جارٍ إعداد نصائح التدريب…',
-    tutorUnavailable: 'خدمة Firebase AI Logic غير مفعّلة بعد في وحدة تحكم Firebase. نتائج محرك TajweedFormer أعلاه متاحة بالكامل.',
+    tutorUnavailable: 'خدمة المعلّم الذكي (OpenRouter Free) غير مُعدّة على الخادم بعد. نتائج محرك TajweedFormer أعلاه متاحة بالكامل.',
   },
 } as const;
 
@@ -119,6 +120,7 @@ export const TajweedFormerPanel: React.FC<TajweedFormerPanelProps> = ({
   ayahNumber,
   autoRunSample = false,
   contextLabel,
+  onEngineResult,
 }) => {
   const { language } = useApp();
   const c = COPY[language] ?? COPY.id;
@@ -182,6 +184,7 @@ export const TajweedFormerPanel: React.FC<TajweedFormerPanelProps> = ({
       const runId = ++activeRunIdRef.current;
       setErrorMsg(null);
       setEngineResult(null);
+      onEngineResult?.(null, { surahNumber, ayahNumber });
       setTutorText('');
       setTutorLoading(false);
       setTutorUnavailable(false);
@@ -270,6 +273,7 @@ export const TajweedFormerPanel: React.FC<TajweedFormerPanelProps> = ({
                 (id) => model.tokens.name(id)
               );
               setEngineResult(res);
+              onEngineResult?.(res, { surahNumber, ayahNumber });
 
               // Stream pedagogical explanation strictly from the engine's post-take flags
               const surahName = SURAHS.find((s) => s.number === surahNumber)?.name ?? `Surah ${surahNumber}`;
@@ -321,7 +325,7 @@ export const TajweedFormerPanel: React.FC<TajweedFormerPanelProps> = ({
         }
       }
     },
-    [ayahNumber, configured, keyWarningMsg, language, surahNumber]
+    [ayahNumber, configured, keyWarningMsg, language, onEngineResult, surahNumber]
   );
 
   const handleStop = async () => {

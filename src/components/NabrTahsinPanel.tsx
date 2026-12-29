@@ -8,10 +8,19 @@ import {
   type NabrSubstitution,
 } from '../lib/nabrClient';
 
+export interface NabrWordHighlightState {
+  surahNumber: number;
+  ayahNumber: number;
+  confirmedKeys: string[];
+  pendingKeys: string[];
+  substitutedKeys: string[];
+}
+
 interface NabrTahsinPanelProps {
   surahNumber: number;
   ayahNumber: number;
   contextLabel?: string;
+  onWordStatuses?: (state: NabrWordHighlightState | null) => void;
 }
 
 const COPY = {
@@ -65,6 +74,7 @@ export const NabrTahsinPanel: React.FC<NabrTahsinPanelProps> = ({
   surahNumber,
   ayahNumber,
   contextLabel,
+  onWordStatuses,
 }) => {
   const { user, language } = useApp();
   const c = COPY[language] ?? COPY.id;
@@ -77,6 +87,8 @@ export const NabrTahsinPanel: React.FC<NabrTahsinPanelProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const sessionRef = useRef<NabrLiveSession | null>(null);
+  const confirmedRef = useRef<string[]>([]);
+  const substitutedKeysRef = useRef<string[]>([]);
 
   useEffect(() => {
     let active = true;
@@ -99,6 +111,9 @@ export const NabrTahsinPanel: React.FC<NabrTahsinPanelProps> = ({
     setConfirmedKeys([]);
     setPendingKeys([]);
     setSubstitutions([]);
+    confirmedRef.current = [];
+    substitutedKeysRef.current = [];
+    onWordStatuses?.(null);
     setStatus('connecting');
 
     try {
@@ -121,13 +136,25 @@ export const NabrTahsinPanel: React.FC<NabrTahsinPanelProps> = ({
             const freshConfirmed = (res.confirmed_words ?? res.correct_words ?? []).map(
               (w) => `${w.verse}:${w.word}`
             );
+            const nextPending = (res.pending_words ?? []).map((w) => `${w.verse}:${w.word}`);
+            const freshSubs = res.substituted_words ?? [];
+            const nextSubKeys = freshSubs.map((s) => `${s.verse}:${s.word}`);
             if (freshConfirmed.length > 0) {
-              setConfirmedKeys((prev) => Array.from(new Set([...prev, ...freshConfirmed])));
+              confirmedRef.current = Array.from(new Set([...confirmedRef.current, ...freshConfirmed]));
+              setConfirmedKeys(confirmedRef.current);
             }
-            setPendingKeys((res.pending_words ?? []).map((w) => `${w.verse}:${w.word}`));
-            if (res.substituted_words && res.substituted_words.length > 0) {
-              setSubstitutions((prev) => [...prev, ...res.substituted_words!]);
+            setPendingKeys(nextPending);
+            if (freshSubs.length > 0) {
+              substitutedKeysRef.current = Array.from(new Set([...substitutedKeysRef.current, ...nextSubKeys]));
+              setSubstitutions((prev) => [...prev, ...freshSubs]);
             }
+            onWordStatuses?.({
+              surahNumber,
+              ayahNumber,
+              confirmedKeys: confirmedRef.current,
+              pendingKeys: nextPending,
+              substitutedKeys: substitutedKeysRef.current,
+            });
             return;
           }
           if (ev.event === 'TILAWA_SESSION_ENDED') {

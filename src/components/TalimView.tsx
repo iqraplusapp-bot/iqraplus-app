@@ -11,7 +11,6 @@ import {
   Mic,
   Play,
   RotateCcw,
-  Send,
   Sparkles,
   Square,
   Volume2,
@@ -26,6 +25,7 @@ import {
 } from '../data/talimLessons';
 import { useApp } from '../contexts/AppContext';
 import { UnifiedTahsinPanel } from './UnifiedTahsinPanel';
+import { playArabicWithFallback } from '../lib/qariAudio';
 
 const METHOD_STORAGE_KEY = 'iqraplus_talim_method_v1';
 
@@ -36,23 +36,6 @@ interface PlacementQuestion {
   arabic?: string;
   options: string[];
   correctIndex: number;
-}
-
-interface TahsinCorrection {
-  segment: string;
-  rule: string;
-  status: string;
-  tip: string;
-}
-
-interface TahsinEvaluation {
-  overallScore: number;
-  makhrajScore: number;
-  tajwidScore: number;
-  fluencyScore: number;
-  summary: string;
-  corrections: TahsinCorrection[];
-  nextDrill: string;
 }
 
 const PLACEMENT_QUESTIONS: PlacementQuestion[] = [
@@ -104,19 +87,6 @@ const PLACEMENT_QUESTIONS: PlacementQuestion[] = [
   },
 ];
 
-function blobToBase64(blob: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onloadend = () => {
-      const result = String(reader.result || '');
-      const idx = result.indexOf(',');
-      resolve(idx >= 0 ? result.slice(idx + 1) : result);
-    };
-    reader.onerror = reject;
-    reader.readAsDataURL(blob);
-  });
-}
-
 export const TalimView: React.FC = () => {
   const {
     language,
@@ -160,14 +130,12 @@ export const TalimView: React.FC = () => {
   const [speakingText, setSpeakingText] = useState<string | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
-  // Voice recording & real-time feedback state
+  // Local voice recording & playback state for isolated letter/phrase drills
   const [recording, setRecording] = useState(false);
   const [recordSeconds, setRecordSeconds] = useState(0);
   const [recordedBlob, setRecordedBlob] = useState<Blob | null>(null);
   const [recordedUrl, setRecordedUrl] = useState<string | null>(null);
-  const [evaluating, setEvaluating] = useState(false);
   const [micError, setMicError] = useState<string | null>(null);
-  const [feedback, setFeedback] = useState<{ transcription: string; evaluation: TahsinEvaluation } | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const timerRef = useRef<number | null>(null);
@@ -213,61 +181,24 @@ export const TalimView: React.FC = () => {
     setRecordedUrl(null);
     setRecordSeconds(0);
     setMicError(null);
-    setFeedback(null);
   };
 
   const playArabicAudio = async (text: string, slow = false) => {
     setSpeakingText(text);
-    try {
-      if (audioRef.current) {
-        audioRef.current.pause();
-        audioRef.current = null;
-      }
-      // Prefer real server-side Arabic teacher TTS, fallback cleanly to Web Speech API
-      const res = await fetch('/api/ai/tts', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          text,
-          style: slow
-            ? 'Very slow, articulated, clear Arabic teacher pronunciation with distinct vowel length'
-            : 'Clear, calm, articulate Arabic pronunciation teacher',
-        }),
-      });
-      if (res.ok) {
-        const data = await res.json();
-        const audio = new Audio(`data:${data.mimeType};base64,${data.audioBase64}`);
-        audio.playbackRate = slow ? 0.8 : 1;
-        audio.onended = () => setSpeakingText(null);
-        audio.onerror = () => setSpeakingText(null);
-        audioRef.current = audio;
-        await audio.play();
-        return;
-      }
-      throw new Error('TTS unavailable');
-    } catch {
-      try {
-        if ('speechSynthesis' in window) {
-          const utt = new SpeechSynthesisUtterance(text);
-          utt.lang = 'ar-SA';
-          utt.rate = slow ? 0.55 : 0.82;
-          utt.onend = () => setSpeakingText(null);
-          utt.onerror = () => setSpeakingText(null);
-          window.speechSynthesis.cancel();
-          window.speechSynthesis.speak(utt);
-          return;
-        }
-      } catch {
-        // ignore
-      }
-      setSpeakingText(null);
-      showToast('Audio pelafalan belum tersedia di perangkat ini.');
-    }
+    playArabicWithFallback({
+      text,
+      slow,
+      audioRef,
+      onEnd: () => setSpeakingText(null),
+      onError: () => {
+        setSpeakingText(null);
+        showToast('Audio pelafalan belum tersedia di perangkat ini.');
+      },
+    });
   };
 
   const startVoiceRecording = async () => {
     setMicError(null);
-    setFeedback(null);
     if (!navigator.mediaDevices?.getUserMedia) {
       setMicError('Browser ini belum mendukung perekaman suara mikrofon.');
       return;
@@ -302,46 +233,6 @@ export const TalimView: React.FC = () => {
 
   const stopVoiceRecording = () => {
     stopRecordingCleanup();
-  };
-
-  const evaluateVoice = async () => {
-    if (!activeLesson || !recordedBlob) return;
-    const drill = activeLesson.drillPhrases[drillIdx] ?? activeLesson.drillPhrases[0];
-    setEvaluating(true);
-    setMicError(null);
-    try {
-      const audioBase64 = await blobToBase64(recordedBlob);
-      const res = await fetch('/api/ai/tahsin', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          audioBase64,
-          mimeType: recordedBlob.type || 'audio/webm',
-          expectedArabic: drill.arabic,
-          expectedTransliteration: drill.latin,
-          surahName: `${activeMethod.name} Jilid ${activeLesson.volume}`,
-          ayahNumber: drillIdx + 1,
-          language,
-        }),
-      });
-      const json = await res.json();
-      if (!res.ok) {
-        throw new Error(json?.error || 'Gagal mengevaluasi bacaan.');
-      }
-      setFeedback(json);
-      if ((json?.evaluation?.overallScore ?? 0) >= 75) {
-        await addXp(10);
-        showToast('Bacaan bagus! +10 XP latihan suara.');
-      }
-    } catch (err) {
-      setMicError(
-        err instanceof Error
-          ? err.message
-          : 'Gagal terhubung ke layanan evaluasi suara. Coba rekam ulang.'
-      );
-    } finally {
-      setEvaluating(false);
-    }
   };
 
   const startPlacement = () => {
@@ -715,14 +606,23 @@ export const TalimView: React.FC = () => {
               <p className="text-xs font-medium text-[#0F5132] dark:text-[#8AD1A8]">{drill.latin}</p>
             </div>
 
-            {/* Primary Tahsin AI Engine (Free: Quran Lab + Firebase AI Logic Tutor | Pro: Nabr Live) */}
-            <UnifiedTahsinPanel surahNumber={1} ayahNumber={1} contextLabel="Ta'lim" />
+            {/* Show UnifiedTahsinPanel ONLY when drill maps to a real Quran ayah */}
+            {drill.surahNumber && drill.ayahNumber ? (
+              <UnifiedTahsinPanel
+                surahNumber={drill.surahNumber}
+                ayahNumber={drill.ayahNumber}
+                contextLabel={`Ta'lim · ${activeMethod.name} Jilid ${activeLesson.volume}`}
+              />
+            ) : (
+              <div className="rounded-2xl border border-[#DCE3DD] dark:border-[#24302A] bg-[#F8FAF8] dark:bg-[#16201C] px-4 py-3 text-xs text-[#4F5E56] dark:text-[#9FB0A7] leading-relaxed">
+                Latihan huruf / potongan kata terpisah ini menggunakan mode <strong className="text-[#17211C] dark:text-[#EEF2EE]">Dengar Contoh &amp; Bandingkan Rekaman Sendiri</strong>. Evaluasi otomatis AI Tahsin (TajweedFormer / Nabr) aktif khusus pada latihan ayat Al-Qur&apos;an penuh (contoh: Jilid 3 &amp; Jilid 6, serta menu Tadarus &amp; Tahfidz).
+              </div>
+            )}
 
-            {/* Microphone Controls */}
+            {/* Self-check Microphone Recording Controls */}
             <div className="flex flex-col items-center gap-3 py-2">
               <button
                 onClick={recording ? stopVoiceRecording : startVoiceRecording}
-                disabled={evaluating}
                 className={`w-20 h-20 rounded-full flex items-center justify-center transition-all shadow-md ${
                   recording
                     ? 'bg-rose-600 hover:bg-rose-700 text-white ring-8 ring-rose-500/20 animate-pulse'
@@ -736,8 +636,8 @@ export const TalimView: React.FC = () => {
                 {recording
                   ? `Merekam... 00:${String(recordSeconds).padStart(2, '0')} (ketuk untuk selesai)`
                   : recordedBlob
-                    ? 'Rekaman siap diputar atau dikirim untuk evaluasi.'
-                    : 'Ketuk mikrofon lalu bacakan lafadz di atas dengan jelas.'}
+                    ? 'Rekaman siap diputar untuk dibandingkan dengan contoh suara.'
+                    : 'Ketuk mikrofon lalu bacakan lafadz di atas untuk latihan mandiri.'}
               </p>
             </div>
 
@@ -747,125 +647,28 @@ export const TalimView: React.FC = () => {
               </div>
             )}
 
-            {/* Playback & Send for Realtime Feedback */}
+            {/* Playback & Compare with Example */}
             {recordedUrl && (
               <div className="rounded-2xl border border-[#DCE3DD] dark:border-[#24302A] bg-[#FAFBF9] dark:bg-[#0F1613] p-4 space-y-3">
                 <p className="text-xs font-semibold text-[#17211C] dark:text-[#EEF2EE]">
-                  Rekaman Anda
+                  Rekaman Latihan Anda
                 </p>
                 <audio controls src={recordedUrl} className="w-full h-10" />
                 <div className="flex flex-wrap gap-2">
                   <button
-                    onClick={evaluateVoice}
-                    disabled={evaluating}
-                    className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#0F5132] text-white text-xs sm:text-sm font-semibold hover:bg-[#0B3E26] disabled:opacity-60 transition-colors"
+                    onClick={() => playArabicAudio(drill.arabic, true)}
+                    className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#E8F1EC] dark:bg-[#173024] text-[#0F5132] dark:text-[#8AD1A8] text-xs sm:text-sm font-semibold hover:bg-[#D7E8DE] dark:hover:bg-[#1E402F] transition-colors"
                   >
-                    {evaluating ? (
-                      <>
-                        <Loader2 className="w-4 h-4 animate-spin" />
-                        <span>Menganalisis Makhraj &amp; Tajwid...</span>
-                      </>
-                    ) : (
-                      <>
-                        <Send className="w-4 h-4" />
-                        <span>Kirim &amp; Evaluasi Realtime</span>
-                      </>
-                    )}
+                    <Volume2 className="w-4 h-4" />
+                    <span>Putar Contoh Lambat</span>
                   </button>
                   <button
                     onClick={resetVoiceState}
-                    disabled={evaluating}
                     className="px-4 py-2.5 rounded-xl border border-[#CFD8D1] dark:border-[#2C3A33] text-xs font-semibold"
                   >
                     Rekam Ulang
                   </button>
                 </div>
-              </div>
-            )}
-
-            {/* Realtime Evaluation Result */}
-            {feedback && (
-              <div className="rounded-2xl border border-[#B9D7C5] dark:border-[#27513D] bg-[#F1F8F3] dark:bg-[#13261D] p-5 space-y-4">
-                <div className="flex items-center justify-between gap-3">
-                  <div>
-                    <p className="text-[11px] font-semibold uppercase tracking-wide text-[#0F5132] dark:text-[#7BC49A]">
-                      Hasil Evaluasi Realtime
-                    </p>
-                    <p className="text-sm font-semibold text-[#17211C] dark:text-[#EEF2EE] mt-0.5">
-                      {feedback.evaluation.overallScore >= 85
-                        ? 'Mumtaz — Bacaan Sangat Baik!'
-                        : feedback.evaluation.overallScore >= 65
-                          ? 'Jayyid — Terus Latih Sedikit Lagi'
-                          : 'Perlu Latihan Ulang Pelan-pelan'}
-                    </p>
-                  </div>
-                  <div className="w-14 h-14 rounded-2xl bg-[#0F5132] text-white flex flex-col items-center justify-center shrink-0">
-                    <span className="font-mono text-xl font-bold tabular-nums leading-none">
-                      {feedback.evaluation.overallScore}
-                    </span>
-                    <span className="text-[9px] opacity-80">SKOR</span>
-                  </div>
-                </div>
-
-                {/* Breakdown Bars */}
-                <div className="grid grid-cols-3 gap-3">
-                  {[
-                    { label: 'Makhraj', val: feedback.evaluation.makhrajScore },
-                    { label: 'Tajwid', val: feedback.evaluation.tajwidScore },
-                    { label: 'Kelancaran', val: feedback.evaluation.fluencyScore },
-                  ].map((b) => (
-                    <div key={b.label} className="space-y-1">
-                      <div className="flex justify-between text-[11px] font-medium">
-                        <span className="text-[#4F5E56] dark:text-[#9FB0A7]">{b.label}</span>
-                        <span className="font-mono tabular-nums text-[#17211C] dark:text-[#EEF2EE]">{b.val}</span>
-                      </div>
-                      <div className="h-2 rounded-full bg-white dark:bg-[#0D1210] overflow-hidden">
-                        <div
-                          className="h-full bg-[#0F5132] dark:bg-[#4E9F72] transition-all duration-500"
-                          style={{ width: `${Math.min(100, Math.max(0, b.val))}%` }}
-                        />
-                      </div>
-                    </div>
-                  ))}
-                </div>
-
-                {feedback.transcription && (
-                  <p className="text-xs text-[#4F5E56] dark:text-[#9FB0A7]">
-                    Terdeteksi:{' '}
-                    <span dir="rtl" className="font-arabic text-base text-[#17211C] dark:text-[#EEF2EE]">
-                      {feedback.transcription}
-                    </span>
-                  </p>
-                )}
-
-                <p className="text-xs sm:text-sm text-[#284034] dark:text-[#CBE0D3] leading-relaxed">
-                  {feedback.evaluation.summary}
-                </p>
-
-                {feedback.evaluation.corrections?.length > 0 && (
-                  <div className="space-y-2">
-                    {feedback.evaluation.corrections.slice(0, 3).map((corr, idx) => (
-                      <div
-                        key={idx}
-                        className="rounded-xl bg-white/80 dark:bg-[#0D1210]/70 p-3 flex items-start justify-between gap-3 text-xs"
-                      >
-                        <div className="space-y-0.5">
-                          <p className="font-semibold text-[#17211C] dark:text-[#EEF2EE]">
-                            <span dir="rtl" className="font-arabic text-base me-1.5">{corr.segment}</span>
-                            · {corr.rule}
-                          </p>
-                          <p className="text-[#4F5E56] dark:text-[#9FB0A7]">{corr.tip}</p>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                {feedback.evaluation.nextDrill && (
-                  <p className="text-xs italic text-[#0F5132] dark:text-[#8AD1A8]">
-                    Saran latihan berikutnya: {feedback.evaluation.nextDrill}
-                  </p>
-                )}
               </div>
             )}
 

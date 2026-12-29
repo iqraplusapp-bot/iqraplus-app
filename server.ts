@@ -7,6 +7,15 @@ import dotenv from 'dotenv';
 import { GoogleGenAI } from '@google/genai';
 import WebSocket, { WebSocketServer } from 'ws';
 import { encode as msgpackEncode, decode as msgpackDecode } from '@msgpack/msgpack';
+import {
+  OPENROUTER_FREE_MODEL,
+  ensureOpenRouterKey,
+  handleOpenRouterError,
+  isOpenRouterConfigured,
+  openRouterChatJson,
+  openRouterChatText,
+} from './server/openrouter.js';
+import { retrieveIslamicReferences } from './server/islamicRag.js';
 
 dotenv.config();
 
@@ -22,15 +31,8 @@ const PORT = Number(process.env.PORT || 3000);
 
 app.use(express.json({ limit: '12mb' }));
 
-// Shared Gemini client for text & structured analysis
-const ai = new GoogleGenAI({
-  apiKey: process.env.GEMINI_API_KEY,
-  httpOptions: {
-    headers: { 'User-Agent': 'aistudio-build' },
-  },
-});
-
-// Dedicated v1beta Gemini client for audio transcription & TTS
+// Legacy v1beta Gemini client kept ONLY for /api/ai/tts (OpenRouter Free is text-only).
+// Frontend automatically falls back to browser speechSynthesis if GEMINI_API_KEY is inactive.
 const audioAi = new GoogleGenAI({
   apiKey: process.env.GEMINI_API_KEY,
   apiVersion: 'v1beta',
@@ -125,6 +127,22 @@ function handleGeminiError(
 
 app.get('/api/health', (_req, res) => {
   res.json({ status: 'ok', service: 'iqra+' });
+});
+
+// AI provider health status (never exposes any secret value)
+app.get('/api/ai/status', (_req, res) => {
+  res.json({
+    provider: 'openrouter',
+    model: OPENROUTER_FREE_MODEL,
+    openrouterConfigured: isOpenRouterConfigured(),
+    rag: {
+      quranFoundationPublic: true,
+      kemenagTafsir: true,
+      kalimatConfigured: Boolean(process.env.KALIMAT_API_KEY?.trim()),
+      islamicAppConfigured: Boolean(process.env.ISLAMIC_APP_API_URL?.trim()),
+    },
+    ttsLegacyGeminiConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
+  });
 });
 
 // Nabr Pro engine status (never exposes API key)
@@ -348,123 +366,9 @@ function attachNabrProxy(server: http.Server): void {
   });
 }
 
-// 1. AI Tahsin Analyzer (Realtime Recitation Feedback)
-app.post('/api/ai/tahsin', async (req, res) => {
-  if (!ensureApiKey(res)) return;
-
-  try {
-    const {
-      audioBase64,
-      mimeType,
-      recitedText,
-      expectedArabic,
-      expectedTransliteration,
-      surahName,
-      ayahNumber,
-      language,
-    } = req.body ?? {};
-
-    if (!expectedArabic || typeof expectedArabic !== 'string') {
-      res.status(400).json({ error: 'Teks ayat rujukan (expectedArabic) wajib dikirim.' });
-      return;
-    }
-
-    let transcription = typeof recitedText === 'string' ? recitedText.trim() : '';
-
-    if (audioBase64 && typeof audioBase64 === 'string') {
-      const safeMime = typeof mimeType === 'string' && mimeType.startsWith('audio/')
-        ? mimeType.split(';')[0]
-        : 'audio/webm';
-
-      const transInteraction = await audioAi.interactions.create({
-        model: 'gemini-3.5-transcribe',
-        input: [
-          {
-            type: 'audio',
-            data: audioBase64,
-            mime_type: safeMime,
-          },
-          {
-            type: 'text',
-            text: 'Transkripsikan bacaan Al-Qur\'an dalam audio ini secara akurat menggunakan huruf Arab berharakat jika terdengar jelas. Keluarkan hanya teks transkripsinya saja tanpa komentar tambahan.',
-          },
-        ],
-        store: false,
-      });
-
-      transcription = (transInteraction.output_text ?? '').trim();
-    }
-
-    if (!transcription) {
-      res.status(400).json({
-        error: 'Tidak ada bacaan yang terdeteksi. Coba rekam ulang di tempat lebih tenang atau ketik bacaan Anda.',
-      });
-      return;
-    }
-
-    const langLabel = language === 'ar' ? 'Arabic (العربية)' : language === 'en' ? 'English' : 'Bahasa Indonesia';
-
-    const prompt = [
-      `Kamu adalah guru Tahsin Al-Qur'an yang teliti, ramah, dan objektif.`,
-      `Bandingkan bacaan pengguna dengan ayat rujukan berikut dan berikan evaluasi konstruktif dalam ${langLabel}.`,
-      `Surah: ${surahName ?? 'Tidak diketahui'}, Ayat: ${ayahNumber ?? 1}`,
-      `Ayat Rujukan (Arab): ${expectedArabic}`,
-      expectedTransliteration ? `Transliterasi Rujukan: ${expectedTransliteration}` : '',
-      `Transkripsi Bacaan Pengguna: ${transcription}`,
-      `Catatan: Jika pengguna memakai teks transkripsi otomatis, nilai kesesuaian huruf/kata, indikasi harokat, serta ingatkan hukum tajwid utama (mad, ghunnah, idgham, ikhfa, iqlab, qalqalah) yang relevan pada ayat tersebut. Bersikap jujur dan jangan terlalu memuji jika banyak kata berbeda.`,
-    ].filter(Boolean).join('\n');
-
-    const analysis = await ai.interactions.create({
-      model: 'gemini-helium',
-      input: prompt,
-      system_instruction: `Berikan output JSON valid sesuai skema dalam ${langLabel}.`,
-      store: false,
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
-        schema: {
-          type: 'object',
-          properties: {
-            overallScore: { type: 'integer', description: 'Skor keseluruhan 0-100' },
-            makhrajScore: { type: 'integer', description: 'Skor makhraj & ketepatan huruf 0-100' },
-            tajwidScore: { type: 'integer', description: 'Skor penerapan tajwid 0-100' },
-            fluencyScore: { type: 'integer', description: 'Skor kelancaran & harokat 0-100' },
-            summary: { type: 'string', description: 'Ringkasan evaluasi singkat 1-2 kalimat' },
-            corrections: {
-              type: 'array',
-              items: {
-                type: 'object',
-                properties: {
-                  segment: { type: 'string', description: 'Potongan kata/huruf Arab' },
-                  rule: { type: 'string', description: 'Nama hukum tajwid atau aspek makhraj' },
-                  status: { type: 'string', description: 'baik, perlu_perhatian, atau koreksi' },
-                  tip: { type: 'string', description: 'Saran perbaikan praktis' },
-                },
-                required: ['segment', 'rule', 'status', 'tip'],
-              },
-            },
-            nextDrill: { type: 'string', description: 'Satu latihan singkat untuk diulang pengguna' },
-          },
-          required: ['overallScore', 'makhrajScore', 'tajwidScore', 'fluencyScore', 'summary', 'corrections', 'nextDrill'],
-        },
-      },
-    });
-
-    const raw = (analysis.output_text ?? '').trim();
-    const parsed = JSON.parse(raw);
-
-    res.json({
-      transcription,
-      evaluation: parsed,
-    });
-  } catch (err) {
-    handleGeminiError(res, 'AI Tahsin Error', err, 'Gagal menganalisis bacaan.');
-  }
-});
-
-// 2. AI Tafhim (Word-by-word root & contextual tafsir insight)
+// 1. AI Tafhim (Word-by-word root & contextual tafsir insight via OpenRouter Free)
 app.post('/api/ai/tafhim', async (req, res) => {
-  if (!ensureApiKey(res)) return;
+  if (!ensureOpenRouterKey(res)) return;
 
   try {
     const { arabic, translation, surahName, ayahNumber, question, language } = req.body ?? {};
@@ -473,53 +377,53 @@ app.post('/api/ai/tafhim', async (req, res) => {
       return;
     }
 
+    const safeArabic = arabic.trim().slice(0, 2000);
+    const safeTranslation = typeof translation === 'string' ? translation.trim().slice(0, 1500) : '';
+    const safeSurah = typeof surahName === 'string' ? surahName.trim().slice(0, 80) : '';
+    const safeAyah = Math.max(1, Math.min(286, Number(ayahNumber) || 1));
     const langLabel = language === 'ar' ? 'Arabic (العربية)' : language === 'en' ? 'English' : 'Bahasa Indonesia';
     const userQuestion = typeof question === 'string' && question.trim()
       ? question.trim().slice(0, 300)
       : 'Jelaskan kosakata kunci, hikmah utama, dan pengamalan praktis ayat ini.';
 
-    const interaction = await ai.interactions.create({
-      model: 'gemini-helium',
-      input: [
-        `Ayat dari Surah ${surahName ?? ''} ayat ${ayahNumber ?? 1}:`,
-        `Arab: ${arabic}`,
-        translation ? `Terjemahan: ${translation}` : '',
-        `Pertanyaan: ${userQuestion}`,
-      ].filter(Boolean).join('\n'),
-      system_instruction: `Kamu adalah pendamping tadabbur dan tafhim Al-Qur'an yang merujuk pada pemahaman tafsir mu'tabar secara ringkas, sejuk, dan ilmiah dalam ${langLabel}. Jawab dalam JSON valid sesuai skema.`,
-      store: false,
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
-        schema: {
-          type: 'object',
-          properties: {
-            coreMessage: { type: 'string', description: 'Inti pesan ayat dalam 2-3 kalimat' },
-            vocabulary: {
-              type: 'array',
-              items: {
-                type: 'object',
-                properties: {
-                  arabicWord: { type: 'string' },
-                  transliteration: { type: 'string' },
-                  root: { type: 'string' },
-                  meaning: { type: 'string' },
-                },
-                required: ['arabicWord', 'transliteration', 'root', 'meaning'],
-              },
-            },
-            reflectionPrompt: { type: 'string', description: 'Satu pertanyaan renungan tadabbur pribadi' },
-            dailyAction: { type: 'string', description: 'Satu langkah amal sederhana hari ini' },
-          },
-          required: ['coreMessage', 'vocabulary', 'reflectionPrompt', 'dailyAction'],
+    const parsed = await openRouterChatJson<{
+      coreMessage?: string;
+      vocabulary?: { arabicWord: string; transliteration: string; root: string; meaning: string }[];
+      reflectionPrompt?: string;
+      dailyAction?: string;
+    }>({
+      messages: [
+        {
+          role: 'system',
+          content: [
+            `Kamu adalah pendamping tadabbur dan tafhim Al-Qur'an di aplikasi iqra+ yang merujuk pada pemahaman tafsir mu'tabar secara ringkas, sejuk, dan ilmiah dalam ${langLabel}.`,
+            `JANGAN pernah mengubah teks Arab Al-Qur'an. Salin persis dari input jika mengutipnya.`,
+            `Balas HANYA dengan JSON valid (tanpa markdown fence) dengan struktur:`,
+            `{"coreMessage":"string (2-3 kalimat)","vocabulary":[{"arabicWord":"string","transliteration":"string","root":"string","meaning":"string"}],"reflectionPrompt":"string","dailyAction":"string"}`,
+          ].join(' '),
         },
-      },
+        {
+          role: 'user',
+          content: [
+            `Ayat dari Surah ${safeSurah} ayat ${safeAyah}:`,
+            `Arab: ${safeArabic}`,
+            safeTranslation ? `Terjemahan: ${safeTranslation}` : '',
+            `Pertanyaan: ${userQuestion}`,
+          ].filter(Boolean).join('\n'),
+        },
+      ],
+      temperature: 0.3,
+      maxTokens: 1000,
     });
 
-    const parsed = JSON.parse((interaction.output_text ?? '').trim());
-    res.json(parsed);
+    res.json({
+      coreMessage: typeof parsed.coreMessage === 'string' ? parsed.coreMessage : '',
+      vocabulary: Array.isArray(parsed.vocabulary) ? parsed.vocabulary.slice(0, 12) : [],
+      reflectionPrompt: typeof parsed.reflectionPrompt === 'string' ? parsed.reflectionPrompt : '',
+      dailyAction: typeof parsed.dailyAction === 'string' ? parsed.dailyAction : '',
+    });
   } catch (err) {
-    handleGeminiError(res, 'AI Tafhim Error', err, 'Gagal memuat penjelasan AI Tafhim.');
+    handleOpenRouterError(res, 'AI Tafhim Error', err, 'Gagal memuat penjelasan AI Tafhim.');
   }
 });
 
@@ -567,9 +471,9 @@ app.post('/api/ai/tts', async (req, res) => {
   }
 });
 
-// 4. AI Hadith Explanation
+// 4. AI Hadith Explanation (via OpenRouter Free)
 app.post('/api/ai/hadith-explain', async (req, res) => {
-  if (!ensureApiKey(res)) return;
+  if (!ensureOpenRouterKey(res)) return;
 
   try {
     const { hadithText, narrator, topic, language } = req.body ?? {};
@@ -578,23 +482,86 @@ app.post('/api/ai/hadith-explain', async (req, res) => {
       return;
     }
 
+    const safeText = hadithText.trim().slice(0, 1500);
+    const safeNarrator = typeof narrator === 'string' ? narrator.trim().slice(0, 100) : '';
+    const safeTopic = typeof topic === 'string' ? topic.trim().slice(0, 100) : '';
     const langLabel = language === 'ar' ? 'Arabic (العربية)' : language === 'en' ? 'English' : 'Bahasa Indonesia';
-    const interaction = await ai.interactions.create({
-      model: 'gemini-helium',
-      input: `Jelaskan secara singkat (maksimal 3 kalimat) hikmah dan konteks pengamalan hadits riwayat ${narrator ?? ''} tentang ${topic ?? ''}: "${hadithText}"`,
-      system_instruction: `Berikan penjelasan ringkas, hangat, dan mudah dipahami dalam ${langLabel}.`,
-      store: false,
+
+    const explanation = await openRouterChatText({
+      messages: [
+        {
+          role: 'system',
+          content: `Berikan penjelasan ringkas, hangat, dan mudah dipahami dalam ${langLabel}. Jangan mengarang ayat atau hadits baru.`,
+        },
+        {
+          role: 'user',
+          content: `Jelaskan secara singkat (maksimal 3 kalimat) hikmah dan konteks pengamalan hadits riwayat ${safeNarrator} tentang ${safeTopic}: "${safeText}"`,
+        },
+      ],
+      temperature: 0.3,
+      maxTokens: 700,
     });
 
-    res.json({ explanation: (interaction.output_text ?? '').trim() });
+    res.json({ explanation });
   } catch (err) {
-    handleGeminiError(res, 'AI Hadith Explain Error', err, 'Gagal memuat penjelasan hadits.');
+    handleOpenRouterError(res, 'AI Hadith Explain Error', err, 'Gagal memuat penjelasan hadits.');
   }
 });
 
-// 5. AI Ustadz (Islamic Q&A Forum & Floating Assistant)
+// 5. AI Tutor for Quran Lab TajweedFormer post-take flags (strictly NPL-1.3 compliant, via OpenRouter Free)
+app.post('/api/ai/tutor', async (req, res) => {
+  if (!ensureOpenRouterKey(res)) return;
+
+  try {
+    const { surahName, surahNumber, ayahNumber, language, flagsSummary } = req.body ?? {};
+    if (typeof flagsSummary !== 'string' || !flagsSummary.trim()) {
+      res.status(400).json({ error: 'Ringkasan hasil mesin TajweedFormer wajib dikirim.' });
+      return;
+    }
+
+    const safeSurahName = typeof surahName === 'string' ? surahName.trim().slice(0, 80) : `Surah ${Number(surahNumber) || 1}`;
+    const safeSurahNum = Math.max(1, Math.min(114, Number(surahNumber) || 1));
+    const safeAyahNum = Math.max(1, Math.min(286, Number(ayahNumber) || 1));
+    const safeFlags = flagsSummary.trim().slice(0, 2500);
+    const langLabel = language === 'ar' ? 'Arabic (العربية)' : language === 'en' ? 'English' : 'Bahasa Indonesia';
+
+    const systemInstruction = [
+      `You are a warm, calm, concise Quran practice tutor helping a learner understand the post-take output produced by Quran Lab's calibrated TajweedFormer feedback engine.`,
+      `CRITICAL RULES:`,
+      `1. ONLY explain the exact flags provided in the prompt. NEVER invent new mistakes, NEVER claim a different word was wrong, and NEVER re-evaluate or override the engine's output.`,
+      `2. NEVER use wording that sounds like a religious ruling (no "haram", "invalid", "sinful", "wrong recitation verdict"). Frame each point gently as "may need another look" / "perlu dicek kembali".`,
+      `3. If no spots were flagged, warmly encourage the learner and suggest one gentle practice habit (e.g., calm breath control or listening to a reciter).`,
+      `4. Keep the response concise (3-5 short sentences + 1 practical practice tip) in ${langLabel}.`,
+      `5. Do not mention internal LLR numbers in the final advice; translate them into plain learner-friendly articulation advice.`,
+    ].join('\n');
+
+    const explanation = await openRouterChatText({
+      messages: [
+        { role: 'system', content: systemInstruction },
+        {
+          role: 'user',
+          content: [
+            `Surah: ${safeSurahName} (${safeSurahNum}), Ayah: ${safeAyahNum}`,
+            `Post-take flags from TajweedFormer documented engine (strict preset, validated checks only):`,
+            safeFlags,
+            ``,
+            `Please give calm, encouraging coaching tips in ${langLabel} based strictly on the list above.`,
+          ].join('\n'),
+        },
+      ],
+      temperature: 0.3,
+      maxTokens: 900,
+    });
+
+    res.json({ explanation, provider: 'openrouter/free' });
+  } catch (err) {
+    handleOpenRouterError(res, 'AI Tutor Error', err, 'Gagal memuat penjelasan tutor AI.');
+  }
+});
+
+// 6. AI Ustadz (RAG-grounded Islamic Q&A via Quran Foundation + Kemenag + optional Kalimat/Islamic.app + OpenRouter Free)
 app.post('/api/ai/ustadz', async (req, res) => {
-  if (!ensureApiKey(res)) return;
+  if (!ensureOpenRouterKey(res)) return;
 
   try {
     const { question, topic, history, language } = req.body ?? {};
@@ -605,7 +572,11 @@ app.post('/api/ai/ustadz', async (req, res) => {
 
     const cleanQuestion = question.trim().slice(0, 1000);
     const cleanTopic = typeof topic === 'string' && topic.trim() ? topic.trim().slice(0, 60) : 'Umum';
-    const langLabel = language === 'ar' ? 'Arabic (العربية)' : language === 'en' ? 'English' : 'Bahasa Indonesia';
+    const langCode = language === 'ar' ? 'ar' : language === 'en' ? 'en' : 'id';
+    const langLabel = langCode === 'ar' ? 'Arabic (العربية)' : langCode === 'en' ? 'English' : 'Bahasa Indonesia';
+
+    // Step 1: Retrieve verified Islamic references BEFORE generating any answer
+    const rag = await retrieveIslamicReferences(cleanQuestion, langCode);
 
     const historyLines = Array.isArray(history)
       ? history
@@ -618,53 +589,74 @@ app.post('/api/ai/ustadz', async (req, res) => {
           .join('\n')
       : '';
 
+    const systemInstruction = [
+      `Kamu adalah asisten Tanya Jawab Islami ("AI Ustadz") di aplikasi iqra+ yang ramah, bijak, dan beradab.`,
+      `Gunakan ${langLabel} sebagai bahasa utama jawaban.`,
+      `ATURAN KETAT BERBASIS REFERENSI (RAG):`,
+      `1. HANYA gunakan ayat Al-Qur'an, tafsir, dan rujukan yang BENAR-BENAR ada pada blok "REFERENSI TERVERIFIKASI" di bawah.`,
+      `2. DILARANG mengarang nomor ayat, teks Arab ayat, nomor hadits, atau perawi yang tidak tercantum di referensi.`,
+      `3. JANGAN mengubah teks Arab Al-Qur'an; salin persis jika dikutip.`,
+      `4. Cantumkan hanya referensi yang benar-benar ditemukan pada array "references".`,
+      `5. Jika terdapat perbedaan pendapat ulama (ikhtilaf), jelaskan secara proporsional dan adil tanpa menyalahkan.`,
+      `6. Jika referensi yang ditemukan tidak memadai untuk menjawab pertanyaan secara pasti, sampaikan keterbatasannya secara jujur.`,
+      `7. Jangan mengklaim sebagai mufti atau mengeluarkan fatwa mengikat; ingatkan untuk berkonsultasi dengan ulama/ustadz setempat untuk kasus hukum, waris, talak, medis, atau pribadi yang rumit (Wallahu a'lam bish-shawab).`,
+      `Balas HANYA dengan JSON valid (tanpa markdown fence) dengan struktur:`,
+      `{"answer":"string (2-4 paragraf singkat)","references":["string"],"followUps":["string","string"],"note":"string"}`,
+    ].join('\n');
+
     const prompt = [
+      `REFERENSI TERVERIFIKASI (${rag.hasSufficientReferences ? `sumber: ${rag.providersUsed.join(', ')}` : 'tidak mencukupi'}):`,
+      rag.contextBlock,
+      ``,
       historyLines ? `Riwayat percakapan sebelumnya:\n${historyLines}\n` : '',
       `Topik: ${cleanTopic}`,
       `Pertanyaan: ${cleanQuestion}`,
-      `Berikan jawaban yang hangat, santun, sejuk, objektif, dan terstruktur dalam ${langLabel}.`,
+      rag.hasSufficientReferences
+        ? `Susun jawaban dalam ${langLabel} berdasarkan referensi terverifikasi di atas.`
+        : `Referensi otomatis belum mencukupi untuk pertanyaan ini. Sampaikan keterbatasan referensi secara jujur dalam ${langLabel} tanpa mengarang dalil, dan berikan arahan umum yang aman serta anjuran merujuk ustadz/kitab terpercaya.`,
     ]
       .filter(Boolean)
       .join('\n');
 
-    const interaction = await ai.interactions.create({
-      model: 'gemini-helium',
-      input: prompt,
-      system_instruction: [
-        `Kamu adalah asisten Tanya Jawab Islami ("AI Ustadz") di aplikasi iqra+ yang ramah, bijak, dan beradab.`,
-        `Selalu jawab dalam ${langLabel} menggunakan format JSON valid sesuai skema.`,
-        `Rujuk Al-Qur'an dan hadits shahih yang relevan jika yakin; jika ada perbedaan pendapat ulama (ikhtilaf) sebutkan secara ringkas dan adil tanpa menyalahkan.`,
-        `Jangan mengklaim sebagai mufti atau mengeluarkan fatwa mengikat; akhiri pengingat adab bahwa untuk kasus hukum, waris, talak, medis, atau pribadi yang rumit sebaiknya berkonsultasi langsung dengan ulama/ustadz setempat (Wallahu a'lam bish-shawab).`,
-      ].join(' '),
-      store: false,
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
-        schema: {
-          type: 'object',
-          properties: {
-            answer: { type: 'string', description: 'Jawaban utama yang jelas, ramah, dan terstruktur (2-4 paragraf singkat)' },
-            references: {
-              type: 'array',
-              items: { type: 'string' },
-              description: 'Daftar singkat dalil Al-Qur\'an atau hadits rujukan (maksimal 3 item)',
-            },
-            followUps: {
-              type: 'array',
-              items: { type: 'string' },
-              description: '2-3 saran pertanyaan lanjutan yang relevan',
-            },
-            note: { type: 'string', description: 'Catatan singkat adab/ikhtilaf atau Wallahu a\'lam' },
-          },
-          required: ['answer', 'references', 'followUps', 'note'],
-        },
-      },
+    const parsed = await openRouterChatJson<{
+      answer?: string;
+      references?: string[];
+      followUps?: string[];
+      note?: string;
+    }>({
+      messages: [
+        { role: 'system', content: systemInstruction },
+        { role: 'user', content: prompt },
+      ],
+      temperature: 0.25,
+      maxTokens: 1100,
     });
 
-    const parsed = JSON.parse((interaction.output_text ?? '').trim());
-    res.json(parsed);
+    const verifiedCitations = rag.verifiedSources.map((s) => s.citation);
+
+    res.json({
+      answer: typeof parsed.answer === 'string' ? parsed.answer : '',
+      // Strictly return only verified citations actually retrieved by RAG (zero fabricated refs)
+      references: verifiedCitations.slice(0, 5),
+      followUps: Array.isArray(parsed.followUps)
+        ? parsed.followUps.filter((f): f is string => typeof f === 'string' && f.trim().length > 0).slice(0, 3)
+        : [],
+      note:
+        typeof parsed.note === 'string' && parsed.note.trim()
+          ? parsed.note
+          : rag.hasSufficientReferences
+            ? "Wallahu a'lam bish-shawab. Untuk persoalan hukum pribadi yang spesifik, silakan berkonsultasi dengan ustadz/ulama setempat."
+            : "Referensi otomatis untuk pertanyaan ini terbatas. Wallahu a'lam bish-shawab — silakan merujuk kitab tafsir/hadits atau ustadz terpercaya.",
+      sources: rag.verifiedSources.map((s) => ({
+        provider: s.provider,
+        title: s.title,
+        citation: s.citation,
+        url: s.url,
+      })),
+      ragStatus: rag.hasSufficientReferences ? 'grounded' : 'insufficient_references',
+    });
   } catch (err) {
-    handleGeminiError(res, 'AI Ustadz Error', err, 'Gagal memuat jawaban AI Ustadz.');
+    handleOpenRouterError(res, 'AI Ustadz Error', err, 'Gagal memuat jawaban AI Ustadz.');
   }
 });
 

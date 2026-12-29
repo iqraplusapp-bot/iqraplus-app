@@ -256,6 +256,13 @@ export const HomeView: React.FC = () => {
     activeRole,
     myClasses,
     joinedClasses,
+    dailyPageTarget,
+    todayPagesRead,
+    reminderEnabled,
+    reminderTime,
+    weeklySummary,
+    khatamPlan,
+    saveKhatamPlan,
   } = useApp();
 
   const t = STRINGS[language];
@@ -1111,6 +1118,228 @@ export const HomeView: React.FC = () => {
           </div>
         </div>
       </section>
+
+      {/* Weekly Summary, Daily Target & Local Reminder */}
+      {(() => {
+        const maxWeeklyPages = Math.max(dailyPageTarget, ...weeklySummary.map((b) => b.pages), 1);
+        const dailyPct = Math.min(100, Math.round((todayPagesRead / Math.max(0.5, dailyPageTarget)) * 100));
+        const totalWeekPages = weeklySummary.reduce((acc, b) => acc + b.pages, 0);
+        const totalWeekSubs = weeklySummary.reduce((acc, b) => acc + b.submissions, 0);
+        const todayIso = new Date().toISOString().slice(0, 10);
+        return (
+          <section className="rounded-3xl border border-[#E3E9E4] dark:border-[#212C27] bg-white dark:bg-[#131A17] p-5 sm:p-6 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <p className="text-xs font-semibold text-[#0F5132] dark:text-[#7BC49A]">
+                  {language === 'en' ? 'Weekly Summary & Daily Target' : language === 'ar' ? 'الملخص الأسبوعي والهدف اليومي' : 'Ringkasan Mingguan & Target Harian'}
+                </p>
+                <h2 className="text-base sm:text-lg font-semibold text-[#17211C] dark:text-[#EEF2EE] mt-0.5 tabular-nums">
+                  {todayPagesRead.toFixed(1)} / {dailyPageTarget} {d.pagesUnit} · {dailyPct}%
+                </h2>
+              </div>
+              <div className="flex items-center gap-3 text-xs text-[#5E6E66] dark:text-[#8FA097] tabular-nums">
+                <span>
+                  7h: <strong className="font-mono text-[#17211C] dark:text-[#EEF2EE]">{totalWeekPages.toFixed(1)}</strong> {d.pagesUnit}
+                </span>
+                <span>
+                  {language === 'en' ? 'Submissions' : language === 'ar' ? 'التسميعات' : 'Setoran'}:{' '}
+                  <strong className="font-mono text-[#17211C] dark:text-[#EEF2EE]">{totalWeekSubs}</strong>
+                </span>
+              </div>
+            </div>
+
+            <div className="h-2 rounded-full bg-[#EDF2EE] dark:bg-[#1B2420] overflow-hidden">
+              <div
+                className="h-full bg-[#0F5132] dark:bg-[#4E9F72] transition-all duration-300"
+                style={{ width: `${dailyPct}%` }}
+              />
+            </div>
+
+            {/* 7-day bar chart */}
+            <div className="grid grid-cols-7 gap-2 pt-1 items-end">
+              {weeklySummary.map((bucket) => {
+                const isToday = bucket.dateKey === todayIso;
+                const heightPct = bucket.pages > 0 ? Math.max(12, Math.round((bucket.pages / maxWeeklyPages) * 100)) : 6;
+                return (
+                  <div key={bucket.dateKey} className="flex flex-col items-center gap-1.5">
+                    <div className="w-full h-16 flex items-end justify-center">
+                      <div
+                        title={`${bucket.dateKey}: ${bucket.pages} hlm · ${bucket.submissions} setoran`}
+                        className={`w-full max-w-[34px] rounded-t-lg transition-all duration-300 ${
+                          isToday
+                            ? 'bg-[#0F5132] dark:bg-[#7BC49A]'
+                            : bucket.pages > 0
+                              ? 'bg-[#7BB392] dark:bg-[#2F6A4A]'
+                              : 'bg-[#E6ECE7] dark:bg-[#1E2823]'
+                        }`}
+                        style={{ height: `${heightPct}%` }}
+                      />
+                    </div>
+                    <span
+                      className={`text-[10px] font-medium truncate ${
+                        isToday ? 'text-[#0F5132] dark:text-[#7BC49A] font-bold' : 'text-[#5E6E66] dark:text-[#8FA097]'
+                      }`}
+                    >
+                      {bucket.label}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+
+            {reminderEnabled && todayPagesRead < dailyPageTarget && (
+              <div className="rounded-2xl bg-[#F4F7F4] dark:bg-[#19221E] px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="inline-flex items-center gap-2 text-[#314038] dark:text-[#C4D3CB]">
+                  <Clock className="w-3.5 h-3.5 text-[#0F5132] dark:text-[#7BC49A] shrink-0" />
+                  <span>
+                    {language === 'en'
+                      ? `Daily reminder set for ${reminderTime} — ${(dailyPageTarget - todayPagesRead).toFixed(1)} pages left today.`
+                      : language === 'ar'
+                        ? `التذكير اليومي مضبوط على ${reminderTime} — تبقى ${(dailyPageTarget - todayPagesRead).toFixed(1)} صفحة اليوم.`
+                        : `Pengingat lokal aktif pukul ${reminderTime} — sisa ${(dailyPageTarget - todayPagesRead).toFixed(1)} halaman untuk target hari ini.`}
+                  </span>
+                </span>
+                <button
+                  onClick={() => setView('tadarus')}
+                  className="font-semibold text-[#0F5132] dark:text-[#7BC49A] hover:underline whitespace-nowrap"
+                >
+                  {language === 'en' ? 'Read now' : language === 'ar' ? 'اقرأ الآن' : 'Lanjut Tadarus'} {language === 'ar' ? '←' : '→'}
+                </button>
+              </div>
+            )}
+          </section>
+        );
+      })()}
+
+      {/* Khatam Tracker Card */}
+      {(() => {
+        const totalPages = khatamPlan?.totalPages || 604;
+        const completedPages = khatamPlan?.completedPages || 0;
+        const targetDays = khatamPlan?.targetDays || 30;
+        const pct = Math.min(100, Math.round((completedPages / totalPages) * 100));
+        const dailyPace = Math.max(1, Math.ceil(totalPages / targetDays));
+        const remainingPages = Math.max(0, totalPages - completedPages);
+        const estDaysLeft = remainingPages > 0 ? Math.ceil(remainingPages / dailyPace) : 0;
+        const isCompleted = khatamPlan?.status === 'completed' || completedPages >= totalPages;
+        const presets = [15, 30, 60, 90];
+
+        const kc =
+          language === 'en'
+            ? {
+                title: 'Khatam Tracker',
+                subtitle: khatamPlan
+                  ? isCompleted
+                    ? 'Alhamdulillah, target completed!'
+                    : `Target ${targetDays} days · ${dailyPace} pages/day · ~${estDaysLeft} days left`
+                  : 'Set a target to pace your full 604-page Mushaf journey.',
+                progressLabel: `${completedPages.toFixed(1)} / ${totalPages} pages`,
+                presetLabel: 'Target days:',
+                daySuffix: 'd',
+                completedBadge: 'Completed',
+                cta: 'Open Tadarus',
+                toast: (d: number) => `Khatam plan updated to ${d} days.`,
+              }
+            : language === 'ar'
+              ? {
+                  title: 'متابع الختمة',
+                  subtitle: khatamPlan
+                    ? isCompleted
+                      ? 'الحمد لله، اكتملت الختمة!'
+                      : `الهدف ${targetDays} يوماً · ${dailyPace} صفحة يومياً · متبقي نحو ${estDaysLeft} يوماً`
+                    : 'حدد هدفاً زمنياً لتنظيم ختمة المصحف (٦٠٤ صفحة).',
+                  progressLabel: `${completedPages.toFixed(1)} / ${totalPages} صفحة`,
+                  presetLabel: 'مدة الختمة:',
+                  daySuffix: 'ي',
+                  completedBadge: 'مكتملة',
+                  cta: 'افتح التدارس',
+                  toast: (d: number) => `تم تحديث خطة الختمة إلى ${d} يوماً.`,
+                }
+              : {
+                  title: 'Target Khatam',
+                  subtitle: khatamPlan
+                    ? isCompleted
+                      ? 'Alhamdulillah, target khatam tercapai!'
+                      : `Target ${targetDays} hari · ${dailyPace} hlm/hari · estimasi ${estDaysLeft} hari lagi`
+                    : 'Atur target hari untuk membagi bacaan 604 halaman Mushaf.',
+                  progressLabel: `${completedPages.toFixed(1)} / ${totalPages} halaman`,
+                  presetLabel: 'Pilih target:',
+                  daySuffix: ' hr',
+                  completedBadge: 'Khatam',
+                  cta: 'Buka Tadarus',
+                  toast: (d: number) => `Target khatam diatur menjadi ${d} hari.`,
+                };
+
+        return (
+          <section className="rounded-3xl border border-[#DCE3DD] dark:border-[#24302A] bg-white dark:bg-[#131A17] p-5 sm:p-6 space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2">
+                  <BookOpen className="w-4 h-4 text-[#0F5132] dark:text-[#7BC49A] shrink-0" />
+                  <h2 className="text-base font-semibold text-[#17211C] dark:text-[#EEF2EE]">
+                    {kc.title}
+                  </h2>
+                  {isCompleted && (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 dark:bg-emerald-950/60 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800 dark:text-emerald-300">
+                      <CheckCircle2 className="w-3 h-3" />
+                      {kc.completedBadge}
+                    </span>
+                  )}
+                </div>
+                <p className="text-xs text-[#5E6E66] dark:text-[#8FA097]">{kc.subtitle}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setView('tadarus')}
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0F5132] dark:text-[#7BC49A] hover:underline whitespace-nowrap shrink-0"
+              >
+                <span>{kc.cta}</span>
+                <span>{isRtl ? '←' : '→'}</span>
+              </button>
+            </div>
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between text-xs tabular-nums">
+                <span className="text-[#4F5E56] dark:text-[#9FB0A7]">{kc.progressLabel}</span>
+                <span className="font-semibold text-[#0F5132] dark:text-[#7BC49A]">{pct}%</span>
+              </div>
+              <div className="h-2.5 rounded-full bg-[#E8EDE9] dark:bg-[#1E2823] overflow-hidden">
+                <div
+                  className="h-full bg-[#0F5132] dark:bg-[#4E9F72] transition-all duration-300"
+                  style={{ width: `${pct}%` }}
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+              <span className="text-xs text-[#5E6E66] dark:text-[#8FA097]">{kc.presetLabel}</span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {presets.map((days) => {
+                  const active = khatamPlan?.targetDays === days;
+                  return (
+                    <button
+                      key={days}
+                      type="button"
+                      onClick={() => {
+                        void saveKhatamPlan(days).then(() => {
+                          showToast(kc.toast(days));
+                        });
+                      }}
+                      className={`rounded-lg px-3 py-1.5 text-xs font-medium tabular-nums border transition-colors ${
+                        active
+                          ? 'border-[#0F5132] bg-[#0F5132] text-white dark:border-[#7BC49A] dark:bg-[#1D4E35] dark:text-[#EEF2EE]'
+                          : 'border-[#DCE3DD] dark:border-[#24302A] bg-[#FAFBF9] dark:bg-[#0E1411] text-[#314038] dark:text-[#C4D3CB] hover:border-[#0F5132]/50'
+                      }`}
+                    >
+                      {days}
+                      {kc.daySuffix}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </section>
+        );
+      })()}
 
       {/* Tasteful Donation / Infaq Support Card */}
       <section className="rounded-3xl border border-[#E3E9E4] dark:border-[#212C27] bg-gradient-to-br from-[#FBF8F1] to-[#F3F8F4] dark:from-[#151D19] dark:to-[#111915] p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-5">

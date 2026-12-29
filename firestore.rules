@@ -200,6 +200,23 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidUstadzThread(data, userId) {
+      return data.keys().hasAll(['ownerId', 'topic', 'question', 'answer', 'references', 'followUps', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'topic', 'question', 'answer', 'references', 'followUps', 'note', 'ragStatus', 'sourcesJson', 'createdAt'])
+        && data.ownerId is string && data.ownerId == userId
+        && data.topic is string && data.topic.size() >= 1 && data.topic.size() <= 60
+        && data.question is string && data.question.size() >= 1 && data.question.size() <= 1000
+        && data.answer is string && data.answer.size() >= 1 && data.answer.size() <= 6000
+        && data.references is list && data.references.size() <= 8
+        && (data.references.size() == 0 || data.references[0] is string)
+        && data.followUps is list && data.followUps.size() <= 5
+        && (data.followUps.size() == 0 || data.followUps[0] is string)
+        && (!('note' in data) || (data.note is string && data.note.size() <= 500))
+        && (!('ragStatus' in data) || (data.ragStatus is string && data.ragStatus in ['grounded', 'insufficient_references']))
+        && (!('sourcesJson' in data) || (data.sourcesJson is string && data.sourcesJson.size() <= 4000))
+        && data.createdAt is timestamp;
+    }
+
     function isValidOrganization(data, orgId) {
       return data.keys().hasAll(['orgId', 'ownerId', 'name', 'type', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['orgId', 'ownerId', 'name', 'type', 'city', 'createdAt', 'updatedAt'])
@@ -243,6 +260,37 @@ service cloud.firestore {
         && data.xp is int && data.xp >= 0 && data.xp <= 10000000
         && data.streakDays is int && data.streakDays >= 0 && data.streakDays <= 10000
         && data.joinedAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isClassParent(classId) {
+      return isSignedIn()
+        && isValidId(classId)
+        && exists(/databases/$(database)/documents/classMembers/$(classId + '_' + request.auth.uid))
+        && get(/databases/$(database)/documents/classMembers/$(classId + '_' + request.auth.uid)).data.memberRole == 'orangtua';
+    }
+
+    function isValidRecitationSubmission(data, submissionId) {
+      return data.keys().hasAll(['submissionId', 'classId', 'className', 'teacherId', 'studentId', 'studentName', 'surahNumber', 'ayahNumber', 'surahName', 'source', 'flagCount', 'durationSec', 'status', 'dateKey', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['submissionId', 'classId', 'className', 'teacherId', 'studentId', 'studentName', 'surahNumber', 'ayahNumber', 'surahName', 'source', 'flagCount', 'durationSec', 'status', 'reviewTag', 'teacherNote', 'studentNote', 'dateKey', 'createdAt', 'updatedAt'])
+        && data.submissionId is string && data.submissionId == submissionId && isValidId(data.submissionId)
+        && data.classId is string && isValidId(data.classId) && data.classId.size() <= 64
+        && data.className is string && data.className.size() >= 1 && data.className.size() <= 100
+        && data.teacherId is string && isValidId(data.teacherId)
+        && data.studentId is string && isValidId(data.studentId)
+        && data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 100
+        && data.surahNumber is int && data.surahNumber >= 1 && data.surahNumber <= 114
+        && data.ayahNumber is int && data.ayahNumber >= 1 && data.ayahNumber <= 286
+        && data.surahName is string && data.surahName.size() >= 1 && data.surahName.size() <= 80
+        && data.source is string && data.source in ['quranlab', 'nabr', 'manual']
+        && data.flagCount is int && data.flagCount >= 0 && data.flagCount <= 500
+        && data.durationSec is int && data.durationSec >= 0 && data.durationSec <= 3600
+        && data.status is string && data.status in ['pending', 'reviewed']
+        && (!('reviewTag' in data) || (data.reviewTag is string && data.reviewTag in ['mumtaz', 'jayyid', 'ulang']))
+        && (!('teacherNote' in data) || (data.teacherNote is string && data.teacherNote.size() <= 500))
+        && (!('studentNote' in data) || (data.studentNote is string && data.studentNote.size() <= 300))
+        && isValidDateKey(data.dateKey)
+        && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
 
@@ -324,6 +372,40 @@ service cloud.firestore {
         && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'currentJilid', 'xp', 'streakDays', 'updatedAt']);
       allow delete: if isSignedIn() && isValidId(memberId)
         && (existing().userId == request.auth.uid || existing().teacherId == request.auth.uid);
+    }
+
+    // Class-scoped Recitation Review Queue & Parent History (no raw audio blobs, no email PII)
+    match /recitationSubmissions/{submissionId} {
+      allow get: if isSignedIn() && isValidId(submissionId)
+        && (resource.data.studentId == request.auth.uid
+          || resource.data.teacherId == request.auth.uid
+          || isClassParent(resource.data.classId));
+      allow list: if isSignedIn()
+        && (resource.data.studentId == request.auth.uid
+          || resource.data.teacherId == request.auth.uid
+          || isClassParent(resource.data.classId));
+      allow create: if isVerified() && isValidId(submissionId)
+        && isValidRecitationSubmission(incoming(), submissionId)
+        && incoming().studentId == request.auth.uid
+        && incoming().status == 'pending'
+        && !('reviewTag' in incoming())
+        && !('teacherNote' in incoming())
+        && exists(/databases/$(database)/documents/classes/$(incoming().classId))
+        && get(/databases/$(database)/documents/classes/$(incoming().classId)).data.teacherId == incoming().teacherId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(submissionId)
+        && existing().teacherId == request.auth.uid
+        && isValidRecitationSubmission(incoming(), submissionId)
+        && incoming().submissionId == existing().submissionId
+        && incoming().classId == existing().classId
+        && incoming().teacherId == existing().teacherId
+        && incoming().studentId == existing().studentId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewTag', 'teacherNote', 'updatedAt']);
+      allow delete: if isVerified() && isValidId(submissionId)
+        && (existing().studentId == request.auth.uid || existing().teacherId == request.auth.uid);
     }
 
     // Private User Root Profile (contains email PII -> owner-only)
@@ -508,6 +590,17 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly(['checkedIds', 'updatedAt']);
         allow delete: if isOwner(userId) && isValidId(checklistId);
+      }
+
+      // Subcollection: AI Ustadz Q&A Threads (owner-only, RAG citations)
+      match /ustadzThreads/{threadId} {
+        allow get: if isOwner(userId) && isValidId(threadId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerified() && isValidId(threadId) && isOwner(userId)
+          && isValidUstadzThread(incoming(), userId)
+          && hasParentUser(userId)
+          && incoming().createdAt == request.time;
+        allow delete: if isOwner(userId) && isValidId(threadId);
       }
     }
   }

@@ -26,6 +26,8 @@ export interface TalimDrillPhrase {
   arabic: string;
   latin: string;
   focus: string;
+  surahNumber?: number;
+  ayahNumber?: number;
 }
 
 export interface TalimExercise {
@@ -360,7 +362,7 @@ export const TALIM_LESSONS: TalimLesson[] = [
     arabicFocus: 'مِنْ رَبِّ اَحَدٌ',
     drillPhrases: [
       { arabic: 'رَبِّ الْعَالَمِيْنَ', latin: 'Rabbil-‘ālamīn', focus: 'Tekan tasydid Ba ganda dengan mantap' },
-      { arabic: 'قُلْ هُوَ اللّٰهُ اَحَدٌ', latin: 'Qul huwallāhu aḥad', focus: 'Bunyi tanwin dhammatain jelas sebelum waqaf' },
+      { arabic: 'قُلْ هُوَ اللّٰهُ اَحَدٌ', latin: 'Qul huwallāhu aḥad', focus: 'Bunyi tanwin dhammatain jelas sebelum waqaf', surahNumber: 112, ayahNumber: 1 },
     ],
     exercises: [
       {
@@ -450,8 +452,8 @@ export const TALIM_LESSONS: TalimLesson[] = [
     xpReward: 35,
     arabicFocus: 'قُطْبُ جَدٍّ',
     drillPhrases: [
-      { arabic: 'قُلْ اَعُوْذُ بِرَبِّ الْفَلَقِ', latin: 'Qul a‘ūdzu birabbil-falaq', focus: 'Qalqalah Kubra mantap saat waqaf pada huruf Qaf' },
-      { arabic: 'مِنْ شَرِّ مَا خَلَقَ', latin: 'Min syarri mā khalaq', focus: 'Jaga dengung Ikhfa (min syarri) lalu pantulan Qaf' },
+      { arabic: 'قُلْ اَعُوْذُ بِرَبِّ الْفَلَقِ', latin: 'Qul a‘ūdzu birabbil-falaq', focus: 'Qalqalah Kubra mantap saat waqaf pada huruf Qaf', surahNumber: 113, ayahNumber: 1 },
+      { arabic: 'مِنْ شَرِّ مَا خَلَقَ', latin: 'Min syarri mā khalaq', focus: 'Jaga dengung Ikhfa (min syarri) lalu pantulan Qaf', surahNumber: 113, ayahNumber: 2 },
     ],
     exercises: [
       {
