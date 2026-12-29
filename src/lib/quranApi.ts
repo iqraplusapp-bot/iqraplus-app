@@ -237,6 +237,16 @@ export async function getOfflineCacheStats(): Promise<OfflineCacheStats> {
   };
 }
 
+export async function getCachedSurahNumbers(): Promise<number[]> {
+  const keys = await idbListKeysByPrefix(CACHE_PREFIX);
+  const nums = new Set<number>(Object.keys(OFFLINE_SURAHS).map(Number).filter((n) => n >= 1 && n <= 114));
+  for (const k of keys) {
+    const parsed = Number(k.slice(CACHE_PREFIX.length));
+    if (Number.isInteger(parsed) && parsed >= 1 && parsed <= 114) nums.add(parsed);
+  }
+  return Array.from(nums).sort((a, b) => a - b);
+}
+
 export async function downloadSurahPack(
   surahNumbers: number[],
   onProgress?: (done: number, total: number, currentName: string) => void

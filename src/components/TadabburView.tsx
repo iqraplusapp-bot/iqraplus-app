@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Copy, Pencil, Trash2 } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { Copy, Download, Pencil, Search, Trash2 } from 'lucide-react';
 import { useApp, type JournalEntryData } from '../contexts/AppContext';
 import { DAILY_TADABBUR_VERSES } from '../data/quranOffline';
 import { SURAHS } from '../data/surahs';
@@ -96,6 +96,13 @@ const COPY = {
 } as const;
 
 const MOOD_KEYS: JournalEntryData['mood'][] = ['syukur', 'tenang', 'muhasabah', 'harapan', 'sabar'];
+const MOOD_BAR_CLASS: Record<JournalEntryData['mood'], string> = {
+  syukur: 'bg-emerald-600 dark:bg-emerald-400',
+  tenang: 'bg-teal-600 dark:bg-teal-400',
+  muhasabah: 'bg-indigo-600 dark:bg-indigo-400',
+  harapan: 'bg-amber-500 dark:bg-amber-400',
+  sabar: 'bg-sky-600 dark:bg-sky-400',
+};
 
 export const TadabburView: React.FC = () => {
   const { language, journals, saveJournal, deleteJournal, addXp, showToast } = useApp();
@@ -103,6 +110,7 @@ export const TadabburView: React.FC = () => {
   const daily = DAILY_TADABBUR_VERSES[new Date().getDate() % DAILY_TADABBUR_VERSES.length];
 
   const [filterMood, setFilterMood] = useState<'all' | JournalEntryData['mood']>('all');
+  const [searchQuery, setSearchQuery] = useState('');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [surahNumber, setSurahNumber] = useState(daily.surahNumber);
   const [ayahNumber, setAyahNumber] = useState(daily.ayahNumber);
@@ -144,7 +152,66 @@ export const TadabburView: React.FC = () => {
     setActionStep(entry.actionStep ?? '');
   };
 
-  const filtered = filterMood === 'all' ? journals : journals.filter((j) => j.mood === filterMood);
+  const moodCounts = useMemo(() => {
+    const counts: Record<JournalEntryData['mood'], number> = {
+      syukur: 0,
+      tenang: 0,
+      muhasabah: 0,
+      harapan: 0,
+      sabar: 0,
+    };
+    for (const j of journals) counts[j.mood] += 1;
+    return counts;
+  }, [journals]);
+
+  const filtered = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return journals.filter((j) => {
+      if (filterMood !== 'all' && j.mood !== filterMood) return false;
+      if (!q) return true;
+      return (
+        j.title.toLowerCase().includes(q) ||
+        j.reflection.toLowerCase().includes(q) ||
+        (j.actionStep ?? '').toLowerCase().includes(q) ||
+        j.surahName.toLowerCase().includes(q)
+      );
+    });
+  }, [journals, filterMood, searchQuery]);
+
+  const handleExportMarkdown = () => {
+    const items = filtered.length > 0 ? filtered : journals;
+    if (items.length === 0) return;
+    const lines = [
+      `# ${c.title} — iqra+`,
+      '',
+      ...items.flatMap((j) => [
+        `## ${j.title}`,
+        `- **Ayat**: QS. ${j.surahName} : ${j.ayahNumber}`,
+        `- **Mood**: ${c.moods[j.mood]}`,
+        ...(j.dateDisplay ? [`- **Tanggal**: ${j.dateDisplay}`] : []),
+        '',
+        j.reflection,
+        ...(j.actionStep ? ['', `> ${c.actionPrefix} ${j.actionStep}`] : []),
+        '',
+        '---',
+        '',
+      ]),
+    ];
+    const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `iqraplus-tadabbur-${new Date().toISOString().slice(0, 10)}.md`;
+    a.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showToast(
+      language === 'en'
+        ? 'Journal exported as Markdown.'
+        : language === 'ar'
+          ? 'تم تصدير المفكرة بصيغة Markdown.'
+          : 'Jurnal diekspor ke Markdown.'
+    );
+  };
 
   return (
     <div className="space-y-8 pb-10">
@@ -279,27 +346,93 @@ export const TadabburView: React.FC = () => {
             <h2 className="text-base font-semibold text-[#17211C] dark:text-[#EEF2EE]">
               {c.archiveTitle} ({filtered.length})
             </h2>
-            <div className="flex flex-wrap gap-1 p-1 rounded-lg bg-[#E9EEEA] dark:bg-[#19221E]">
+            <div className="flex items-center gap-2">
+              {journals.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleExportMarkdown}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#CFD8D1] dark:border-[#2C3A33] text-xs font-medium text-[#0F5132] dark:text-[#7BC49A] hover:bg-[#E8F1EC] dark:hover:bg-[#173024] transition-colors"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>{language === 'en' ? 'Export' : language === 'ar' ? 'تصدير' : 'Ekspor'}</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Search & Mood Distribution Chart */}
+          <div className="rounded-2xl border border-[#DCE3DD] dark:border-[#24302A] bg-white dark:bg-[#131A17] p-4 space-y-3">
+            <div className="relative">
+              <Search className="w-4 h-4 text-[#5E6E66] absolute start-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder={
+                  language === 'en'
+                    ? 'Search title, surah, reflection, or action step...'
+                    : language === 'ar'
+                      ? 'ابحث في العنوان أو السورة أو التأمل...'
+                      : 'Cari judul, surah, refleksi, atau langkah amal...'
+                }
+                className="w-full rounded-lg border border-[#DCE3DD] dark:border-[#24302A] bg-[#FAFBF9] dark:bg-[#0D1210] ps-9 pe-3 py-2 text-xs sm:text-sm"
+              />
+            </div>
+
+            {journals.length > 0 && (
+              <div className="space-y-1.5 pt-1">
+                {MOOD_KEYS.map((key) => {
+                  const count = moodCounts[key];
+                  const pct = journals.length > 0 ? Math.round((count / journals.length) * 100) : 0;
+                  const active = filterMood === key;
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => setFilterMood(active ? 'all' : key)}
+                      className={`w-full flex items-center gap-2.5 text-[11px] rounded-lg px-1.5 py-1 transition-colors ${
+                        active ? 'bg-[#E8F1EC] dark:bg-[#173024]' : 'hover:bg-black/[0.03] dark:hover:bg-white/[0.03]'
+                      }`}
+                    >
+                      <span className="w-20 text-start font-medium text-[#3F4D46] dark:text-[#B8C7BF] truncate">
+                        {c.moods[key]}
+                      </span>
+                      <div className="flex-1 h-2 rounded-full bg-[#ECEFEC] dark:bg-[#1E2823] overflow-hidden">
+                        <div
+                          className={`h-full rounded-full transition-all ${MOOD_BAR_CLASS[key]}`}
+                          style={{ width: `${pct}%` }}
+                        />
+                      </div>
+                      <span className="w-12 text-end font-mono tabular-nums text-[#5E6E66] dark:text-[#8FA097]">
+                        {count} ({pct}%)
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          <div className="flex flex-wrap gap-1 p-1 rounded-lg bg-[#E9EEEA] dark:bg-[#19221E] w-fit">
+            <button
+              onClick={() => setFilterMood('all')}
+              className={`px-2.5 py-1 text-xs rounded-md ${
+                filterMood === 'all' ? 'bg-white dark:bg-[#0D1210] shadow-sm font-medium' : 'text-[#4F5E56]'
+              }`}
+            >
+              {c.all}
+            </button>
+            {MOOD_KEYS.map((key) => (
               <button
-                onClick={() => setFilterMood('all')}
+                key={key}
+                onClick={() => setFilterMood(key)}
                 className={`px-2.5 py-1 text-xs rounded-md ${
-                  filterMood === 'all' ? 'bg-white dark:bg-[#0D1210] shadow-sm font-medium' : 'text-[#4F5E56]'
+                  filterMood === key ? 'bg-white dark:bg-[#0D1210] shadow-sm font-medium' : 'text-[#4F5E56]'
                 }`}
               >
-                {c.all}
+                {c.moods[key]}
               </button>
-              {MOOD_KEYS.map((key) => (
-                <button
-                  key={key}
-                  onClick={() => setFilterMood(key)}
-                  className={`px-2.5 py-1 text-xs rounded-md ${
-                    filterMood === key ? 'bg-white dark:bg-[#0D1210] shadow-sm font-medium' : 'text-[#4F5E56]'
-                  }`}
-                >
-                  {c.moods[key]}
-                </button>
-              ))}
-            </div>
+            ))}
           </div>
 
           {filtered.length === 0 ? (

@@ -5,10 +5,12 @@
 
 import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import {
+  Bookmark,
   BookOpen,
   Building2,
   Calendar,
   ChevronDown,
+  Search,
   Compass,
   Feather,
   GraduationCap,
@@ -39,7 +41,9 @@ import { PWAInstallButton } from './components/PWAInstallButton';
 import { HomeView } from './components/HomeView';
 import { FloatingUstadzChat } from './components/FloatingUstadzChat';
 import { AuthModal } from './components/AuthModal';
+import { QuranSearchModal } from './components/QuranSearchModal';
 import { prefetchTajweedModel } from './lib/tajweedFormer';
+import { useReminderScheduler } from './hooks/useReminderScheduler';
 
 const TalimView = lazy(() => import('./components/TalimView').then((m) => ({ default: m.TalimView })));
 const TadarusView = lazy(() => import('./components/TadarusView').then((m) => ({ default: m.TadarusView })));
@@ -79,13 +83,30 @@ const AppShell: React.FC = () => {
     setLanguage,
     toast,
     city,
+    prayerSchedule,
+    reminderEnabled,
+    reminderTime,
+    dailyPageTarget,
+    showToast,
     xp,
     activeRole,
     setActiveRole,
   } = useApp();
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [roleMenuOpen, setRoleMenuOpen] = useState(false);
+  const [searchModalOpen, setSearchModalOpen] = useState(false);
+  const [searchModalTab, setSearchModalTab] = useState<'search' | 'bookmarks'>('search');
   const roleMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useReminderScheduler({
+    language,
+    reminderEnabled,
+    reminderTime,
+    dailyPageTarget,
+    prayerSchedule,
+    cityName: city.name,
+    showToast,
+  });
 
   const t = STRINGS[language];
 
@@ -96,7 +117,15 @@ const AppShell: React.FC = () => {
       }
     };
     const onEsc = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setRoleMenuOpen(false);
+      if (e.key === 'Escape') {
+        setRoleMenuOpen(false);
+        setSearchModalOpen(false);
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setSearchModalTab('search');
+        setSearchModalOpen(true);
+      }
     };
     document.addEventListener('mousedown', onDocClick);
     document.addEventListener('keydown', onEsc);
@@ -394,6 +423,37 @@ const AppShell: React.FC = () => {
             </div>
 
             <div className="flex items-center gap-2 shrink-0">
+              {/* Quick Global Quran Search & Bookmarks */}
+              <button
+                onClick={() => {
+                  setSearchModalTab('search');
+                  setSearchModalOpen(true);
+                }}
+                aria-label={language === 'en' ? 'Search Quran' : language === 'ar' ? 'البحث في القرآن' : 'Cari Al-Qur\'an'}
+                title={language === 'en' ? 'Search Quran (Ctrl+K)' : language === 'ar' ? 'البحث في القرآن (Ctrl+K)' : 'Cari Al-Qur\'an (Ctrl+K)'}
+                className="inline-flex items-center gap-2 h-8 px-2 sm:px-3 rounded-lg border border-[#DCE3DD] dark:border-[#24302A] bg-white/85 dark:bg-[#131A17] text-xs text-[#5E6E66] dark:text-[#9FB0A7] hover:border-[#0F5132]/40 hover:text-[#0F5132] dark:hover:text-[#7BC49A] transition-colors shrink-0"
+              >
+                <Search className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden md:inline whitespace-nowrap">
+                  {language === 'en' ? 'Search Quran…' : language === 'ar' ? 'ابحث في القرآن…' : 'Cari ayat…'}
+                </span>
+                <kbd className="hidden xl:inline text-[10px] font-mono px-1 py-0.5 rounded bg-[#EEF2EE] dark:bg-[#1E2823] text-[#5E6E66] dark:text-[#8FA097]">
+                  ⌘K
+                </kbd>
+              </button>
+
+              <button
+                onClick={() => {
+                  setSearchModalTab('bookmarks');
+                  setSearchModalOpen(true);
+                }}
+                aria-label={language === 'en' ? 'Bookmark folders' : language === 'ar' ? 'مجلدات العلامات' : 'Folder penanda'}
+                title={language === 'en' ? 'Bookmark folders' : language === 'ar' ? 'مجلدات العلامات' : 'Folder penanda'}
+                className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-[#DCE3DD] dark:border-[#24302A] bg-white/80 dark:bg-[#131A17] text-[#314038] dark:text-[#EEF2EE] hover:bg-black/[0.04] dark:hover:bg-white/[0.06] transition-colors shrink-0"
+              >
+                <Bookmark className="w-4 h-4" />
+              </button>
+
               {/* Language Switcher: ID / EN / ع */}
               <div
                 className="hidden sm:inline-flex items-center gap-0.5 p-0.5 rounded-lg border border-[#DCE3DD] dark:border-[#24302A] bg-white/80 dark:bg-[#131A17]"
@@ -550,8 +610,8 @@ const AppShell: React.FC = () => {
       <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-30 h-14 pb-safe bg-[#FCFDFC]/95 dark:bg-[#111714]/95 backdrop-blur-md border-t border-[#E3E9E4] dark:border-[#212C27] grid grid-cols-5 items-center">
         {[
           { label: t.home, view: 'home' as AppView, icon: Home },
-          { label: t.pillars.talim.title, view: 'talim' as AppView, icon: GraduationCap },
           { label: t.pillars.tadarus.title, view: 'tadarus' as AppView, icon: Headphones },
+          { label: t.pillars.tahfidz.title, view: 'tahfidz' as AppView, icon: Layers },
           { label: t.pillars.tafhim.title, view: 'tafhim' as AppView, icon: BookOpen },
         ].map((item) => {
           const Icon = item.icon;
@@ -585,6 +645,13 @@ const AppShell: React.FC = () => {
 
       {/* Offline Status Indicator */}
       <OfflineIndicator />
+
+      {/* Global Quran Search & Bookmark Folders Modal */}
+      <QuranSearchModal
+        open={searchModalOpen}
+        initialTab={searchModalTab}
+        onClose={() => setSearchModalOpen(false)}
+      />
 
       {/* Sign In / Sign Up Modal */}
       <AuthModal />

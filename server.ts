@@ -4,7 +4,6 @@ import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
-import { GoogleGenAI } from '@google/genai';
 import WebSocket, { WebSocketServer } from 'ws';
 import { encode as msgpackEncode, decode as msgpackDecode } from '@msgpack/msgpack';
 import {
@@ -31,100 +30,6 @@ const PORT = Number(process.env.PORT || 3000);
 
 app.use(express.json({ limit: '12mb' }));
 
-// Legacy v1beta Gemini client kept ONLY for /api/ai/tts (OpenRouter Free is text-only).
-// Frontend automatically falls back to browser speechSynthesis if GEMINI_API_KEY is inactive.
-const audioAi = new GoogleGenAI({
-  apiKey: process.env.GEMINI_API_KEY,
-  apiVersion: 'v1beta',
-  httpOptions: {
-    headers: { 'User-Agent': 'aistudio-build' },
-  },
-});
-
-function ensureApiKey(res: express.Response): boolean {
-  if (!process.env.GEMINI_API_KEY) {
-    res.status(503).json({
-      error: 'Layanan AI belum dikonfigurasi. Periksa GEMINI_API_KEY pada panel Settings > Secrets.',
-    });
-    return false;
-  }
-  return true;
-}
-
-function handleGeminiError(
-  res: express.Response,
-  label: string,
-  err: unknown,
-  fallbackMessage: string
-): void {
-  const e = err as {
-    status?: number;
-    statusCode?: number;
-    message?: string;
-    body?: unknown;
-    cause?: { statusCode?: number; body?: unknown };
-  };
-
-  let status = Number(e?.status ?? e?.statusCode ?? e?.cause?.statusCode ?? 0) || 502;
-  let detailMessage = '';
-  let reason = '';
-
-  const rawBody = e?.body ?? e?.cause?.body;
-  if (typeof rawBody === 'string' && rawBody.trim()) {
-    try {
-      const parsed = JSON.parse(rawBody);
-      const errObj = Array.isArray(parsed) ? parsed[0]?.error : parsed?.error;
-      if (errObj) {
-        if (typeof errObj.code === 'number') status = errObj.code;
-        if (typeof errObj.message === 'string') detailMessage = errObj.message;
-        const details = Array.isArray(errObj.details) ? errObj.details : [];
-        const info = details.find((d: { reason?: string }) => typeof d?.reason === 'string');
-        if (info?.reason) reason = info.reason;
-      }
-    } catch {
-      // ignore unparseable body
-    }
-  }
-
-  const isAuthError =
-    status === 401 ||
-    status === 403 ||
-    reason === 'ACCOUNT_STATE_INVALID' ||
-    reason === 'API_KEY_INVALID' ||
-    /UNAUTHENTICATED|API_KEY_INVALID|ACCOUNT_STATE_INVALID/i.test(detailMessage);
-
-  console.error(`${label}:`, {
-    status,
-    reason: reason || undefined,
-    message: detailMessage || (e?.message ?? fallbackMessage),
-  });
-
-  if (isAuthError) {
-    res.status(status === 403 ? 403 : 401).json({
-      error:
-        reason === 'ACCOUNT_STATE_INVALID'
-          ? 'Kunci API Gemini yang terpasang tidak aktif karena service account terkait telah dinonaktifkan atau dihapus. Silakan pilih atau perbarui GEMINI_API_KEY di panel Settings > Secrets.'
-          : 'Autentikasi API Gemini gagal (401/403). Periksa atau pilih ulang GEMINI_API_KEY di panel Settings > Secrets.',
-      code: reason || 'UNAUTHENTICATED',
-    });
-    return;
-  }
-
-  if (status === 429) {
-    res.status(429).json({
-      error: 'Kuota API Gemini sedang habis atau terkena batas laju (429). Coba lagi sebentar atau periksa tier kunci API di Settings > Secrets.',
-      code: reason || 'RESOURCE_EXHAUSTED',
-    });
-    return;
-  }
-
-  const safeStatus = status >= 400 && status < 600 ? status : 502;
-  res.status(safeStatus).json({
-    error: detailMessage || (err instanceof Error ? err.message : fallbackMessage),
-    ...(reason ? { code: reason } : {}),
-  });
-}
-
 app.get('/api/health', (_req, res) => {
   res.json({ status: 'ok', service: 'iqra+' });
 });
@@ -141,7 +46,8 @@ app.get('/api/ai/status', (_req, res) => {
       kalimatConfigured: Boolean(process.env.KALIMAT_API_KEY?.trim()),
       islamicAppConfigured: Boolean(process.env.ISLAMIC_APP_API_URL?.trim()),
     },
-    ttsLegacyGeminiConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
+    ttsLegacyGeminiEnabled: false,
+    ttsLegacyGeminiConfigured: false,
   });
 });
 
@@ -399,7 +305,8 @@ app.post('/api/ai/tafhim', async (req, res) => {
             `Kamu adalah pendamping tadabbur dan tafhim Al-Qur'an di aplikasi iqra+ yang merujuk pada pemahaman tafsir mu'tabar secara ringkas, sejuk, dan ilmiah dalam ${langLabel}.`,
             `JANGAN pernah mengubah teks Arab Al-Qur'an. Salin persis dari input jika mengutipnya.`,
             `Balas HANYA dengan JSON valid (tanpa markdown fence) dengan struktur:`,
-            `{"coreMessage":"string (2-3 kalimat)","vocabulary":[{"arabicWord":"string","transliteration":"string","root":"string","meaning":"string"}],"reflectionPrompt":"string","dailyAction":"string"}`,
+            `{"coreMessage":"string (2-3 kalimat ringkas)","vocabulary":[{"arabicWord":"string","transliteration":"string","root":"string","meaning":"string"}],"reflectionPrompt":"string","dailyAction":"string"}`,
+            `Pilih maksimal 5-8 kata kunci penting agar respons ringkas dan akurat.`,
           ].join(' '),
         },
         {
@@ -413,12 +320,29 @@ app.post('/api/ai/tafhim', async (req, res) => {
         },
       ],
       temperature: 0.3,
-      maxTokens: 1000,
+      maxTokens: 2400,
+      timeoutMs: 28_000,
+      totalTimeoutMs: 52_000,
     });
+
+    const safeVocab = Array.isArray(parsed.vocabulary)
+      ? parsed.vocabulary
+          .filter(
+            (item): item is { arabicWord: string; transliteration: string; root: string; meaning: string } =>
+              Boolean(item && typeof item === 'object' && typeof item.arabicWord === 'string')
+          )
+          .slice(0, 12)
+          .map((item) => ({
+            arabicWord: item.arabicWord.slice(0, 80),
+            transliteration: typeof item.transliteration === 'string' ? item.transliteration.slice(0, 100) : '',
+            root: typeof item.root === 'string' ? item.root.slice(0, 60) : '',
+            meaning: typeof item.meaning === 'string' ? item.meaning.slice(0, 200) : '',
+          }))
+      : [];
 
     res.json({
       coreMessage: typeof parsed.coreMessage === 'string' ? parsed.coreMessage : '',
-      vocabulary: Array.isArray(parsed.vocabulary) ? parsed.vocabulary.slice(0, 12) : [],
+      vocabulary: safeVocab,
       reflectionPrompt: typeof parsed.reflectionPrompt === 'string' ? parsed.reflectionPrompt : '',
       dailyAction: typeof parsed.dailyAction === 'string' ? parsed.dailyAction : '',
     });
@@ -427,48 +351,12 @@ app.post('/api/ai/tafhim', async (req, res) => {
   }
 });
 
-// 3. AI Arabic Pronunciation TTS (for Ta'lim letters & short phrases)
-app.post('/api/ai/tts', async (req, res) => {
-  if (!ensureApiKey(res)) return;
-
-  try {
-    const { text, style } = req.body ?? {};
-    if (!text || typeof text !== 'string' || text.length > 400) {
-      res.status(400).json({ error: 'Teks tidak valid untuk sintesis suara.' });
-      return;
-    }
-
-    const interaction = await audioAi.interactions.create({
-      model: 'gemini-3.8-flash-lite-tts',
-      input: [
-        {
-          type: 'text',
-          text,
-          annotations: [
-            {
-              type: 'speech_metadata',
-              style: typeof style === 'string' ? style : 'Clear, calm, articulate Arabic pronunciation teacher',
-            },
-          ],
-        },
-      ],
-      response_format: { type: 'audio' },
-      generation_config: {
-        speech_config: [{ language: 'ar-XA', voice: 'Charon' }],
-      },
-      store: false,
-    });
-
-    const audio = interaction.output_audio;
-    if (!audio?.data) {
-      res.status(502).json({ error: 'Tidak ada data audio yang dihasilkan.' });
-      return;
-    }
-
-    res.json({ audioBase64: audio.data, mimeType: 'audio/wav' });
-  } catch (err) {
-    handleGeminiError(res, 'AI TTS Error', err, 'Gagal menghasilkan audio.');
-  }
+// 3. Legacy Gemini TTS endpoint (disabled — frontend uses verified Qari CDN audio with browser speech fallback)
+app.post('/api/ai/tts', (_req, res) => {
+  res.status(410).json({
+    error: 'Endpoint TTS Gemini lama telah dinonaktifkan. Audio Al-Qur\'an diputar langsung melalui CDN Qari terverifikasi.',
+    disabled: true,
+  });
 });
 
 // 4. AI Hadith Explanation (via OpenRouter Free)

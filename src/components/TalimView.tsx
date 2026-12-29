@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
+  Award,
   BookOpen,
   CheckCircle2,
   Compass,
@@ -26,6 +27,7 @@ import {
 import { useApp } from '../contexts/AppContext';
 import { UnifiedTahsinPanel } from './UnifiedTahsinPanel';
 import { playArabicWithFallback } from '../lib/qariAudio';
+import { TalimCertificateModal } from './TalimCertificateModal';
 
 const METHOD_STORAGE_KEY = 'iqraplus_talim_method_v1';
 
@@ -89,6 +91,7 @@ const PLACEMENT_QUESTIONS: PlacementQuestion[] = [
 
 export const TalimView: React.FC = () => {
   const {
+    user,
     language,
     talimProgress,
     saveTalimProgress,
@@ -115,6 +118,37 @@ export const TalimView: React.FC = () => {
   const activeMethod = TALIM_METHODS.find((m) => m.id === selectedMethodId) ?? TALIM_METHODS[0];
 
   const [tab, setTab] = useState<'path' | 'hijaiyah'>('path');
+  const [hijaiyahMode, setHijaiyahMode] = useState<'grid' | 'quiz'>('grid');
+  const [certOpen, setCertOpen] = useState(false);
+
+  // Hijaiyah flashcard quiz state (10 random letters per session)
+  const [hqDeck, setHqDeck] = useState<typeof HIJAIYAH_LETTERS>([]);
+  const [hqIdx, setHqIdx] = useState(0);
+  const [hqOptions, setHqOptions] = useState<(typeof HIJAIYAH_LETTERS)[number][]>([]);
+  const [hqPicked, setHqPicked] = useState<string | null>(null);
+  const [hqScore, setHqScore] = useState(0);
+  const [hqStreak, setHqStreak] = useState(0);
+  const [hqDone, setHqDone] = useState(false);
+
+  const buildHqOptions = (target: (typeof HIJAIYAH_LETTERS)[number]) => {
+    const distractors = HIJAIYAH_LETTERS.filter((x) => x.ar !== target.ar)
+      .sort(() => Math.random() - 0.5)
+      .slice(0, 3);
+    return [target, ...distractors].sort(() => Math.random() - 0.5);
+  };
+
+  const startHijaiyahQuiz = () => {
+    const deck = [...HIJAIYAH_LETTERS].sort(() => Math.random() - 0.5).slice(0, 10);
+    setHqDeck(deck);
+    setHqIdx(0);
+    setHqOptions(buildHqOptions(deck[0]));
+    setHqPicked(null);
+    setHqScore(0);
+    setHqStreak(0);
+    setHqDone(false);
+    setHijaiyahMode('quiz');
+  };
+
   const [activeLesson, setActiveLesson] = useState<TalimLesson | null>(null);
   const [lessonStage, setLessonStage] = useState<'listen' | 'voice' | 'quiz'>('listen');
   const [drillIdx, setDrillIdx] = useState(0);
@@ -823,18 +857,76 @@ export const TalimView: React.FC = () => {
     );
   }
 
+  const tc =
+    language === 'en'
+      ? {
+          eyebrow: "01. Multi-Method Ta'lim",
+          title: "Interactive Qur'an Reading",
+          desc: 'Choose a popular Indonesian learning method, listen to reference audio, record your voice for real-time makhraj & tajwid review, and complete guided lessons.',
+          tabPath: `Lesson Map (${completedCount}/${TALIM_LESSONS.length})`,
+          tabHijaiyah: 'Hijaiyah Letters (28)',
+          chooseMethod: `Choose Learning Method (${TALIM_METHODS.length} Methods)`,
+          progressLabel: `Progress ${overallPct}%`,
+          rhythmLabel: 'Pace:',
+          audienceLabel: 'Best for:',
+          recLevel: (lvl: number) => `Recommended Level: Vol. ${lvl}`,
+          canRead: 'Already know some reading?',
+          retakeTitle: 'Retake the Placement Pre-Test Anytime',
+          takeTitle: 'Take the Adaptive Placement Pre-Test',
+          pretestDesc:
+            '6 quick questions to unlock the volume matching your current level without restarting from Volume 1.',
+          retakeBtn: 'Retake Pre-Test',
+          startBtn: 'Start Pre-Test',
+        }
+      : language === 'ar'
+        ? {
+            eyebrow: '٠١. التعليم متعدد المناهج',
+            title: 'تعلم قراءة القرآن التفاعلي',
+            desc: 'اختر منهج التعلم المناسب، استمع إلى النطق المرجعي، وسجل صوتك لتقييم المخارج والتجويد وإتمام الدروس المتدرجة.',
+            tabPath: `خريطة الدروس (${completedCount}/${TALIM_LESSONS.length})`,
+            tabHijaiyah: 'الحروف الهجائية (٢٨)',
+            chooseMethod: `اختر منهج التعلم (${TALIM_METHODS.length} مناهج)`,
+            progressLabel: `التقدم ${overallPct}%`,
+            rhythmLabel: 'الوتيرة:',
+            audienceLabel: 'مناسب لـ:',
+            recLevel: (lvl: number) => `المستوى المقترح: الجزء ${lvl}`,
+            canRead: 'هل تتقن بعض القراءة مسبقاً؟',
+            retakeTitle: 'أعد اختبار تحديد المستوى في أي وقت',
+            takeTitle: 'ابدأ اختبار تحديد المستوى التكيفي',
+            pretestDesc: '٦ أسئلة سريعة لفتح المستوى المناسب لك مباشرة دون الحاجة للبدء من الجزء الأول.',
+            retakeBtn: 'إعادة الاختبار',
+            startBtn: 'ابدأ الاختبار',
+          }
+        : {
+            eyebrow: "01. Ta'lim Multi-Metode",
+            title: "Belajar Baca Al-Qur'an Interaktif",
+            desc: 'Pilih metode pembelajaran populer di Indonesia, dengarkan pelafalan, kirim rekaman suara untuk evaluasi makhraj & tajwid realtime, serta selesaikan tantangan bertahap.',
+            tabPath: `Peta Modul (${completedCount}/${TALIM_LESSONS.length})`,
+            tabHijaiyah: 'Huruf Hijaiyah (28)',
+            chooseMethod: `Pilih Metode Pembelajaran (${TALIM_METHODS.length} Metode Populer)`,
+            progressLabel: `Progres ${overallPct}%`,
+            rhythmLabel: 'Irama:',
+            audienceLabel: 'Cocok untuk:',
+            recLevel: (lvl: number) => `Level Rekomendasi: Jilid ${lvl}`,
+            canRead: 'Sudah Bisa Membaca Sebagian?',
+            retakeTitle: 'Ulangi Pre-Test Penempatan Kapan Saja',
+            takeTitle: 'Ikuti Pre-Test Penempatan Adaptif',
+            pretestDesc:
+              '6 soal cepat untuk langsung membuka jilid yang sesuai dengan kemampuan Anda — tanpa harus mengulang dari Jilid 1.',
+            retakeBtn: 'Ulangi Pre-Test',
+            startBtn: 'Mulai Pre-Test',
+          };
+
   return (
     <div className="space-y-6 pb-10">
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
-          <p className="text-xs font-semibold text-[#0F5132] dark:text-[#7BC49A]">01. Ta&apos;lim Multi-Metode</p>
+          <p className="text-xs font-semibold text-[#0F5132] dark:text-[#7BC49A]">{tc.eyebrow}</p>
           <h1 className="mt-1 text-2xl sm:text-3xl font-semibold tracking-tight text-[#17211C] dark:text-[#EEF2EE]">
-            Belajar Baca Al-Qur&apos;an Interaktif
+            {tc.title}
           </h1>
-          <p className="mt-1.5 text-xs sm:text-sm text-[#4F5E56] dark:text-[#9FB0A7] max-w-2xl">
-            Pilih metode pembelajaran populer di Indonesia, dengarkan pelafalan, kirim rekaman suara untuk evaluasi makhraj &amp; tajwid realtime, serta selesaikan tantangan bertahap.
-          </p>
+          <p className="mt-1.5 text-xs sm:text-sm text-[#4F5E56] dark:text-[#9FB0A7] max-w-2xl">{tc.desc}</p>
         </div>
 
         <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#E9EEEA] dark:bg-[#19221E] self-start">
@@ -844,7 +936,7 @@ export const TalimView: React.FC = () => {
               tab === 'path' ? 'bg-white dark:bg-[#0D1210] text-[#0F5132] dark:text-[#7BC49A] shadow-xs' : 'text-[#4F5E56] dark:text-[#9FB0A7]'
             }`}
           >
-            Peta Modul ({completedCount}/{TALIM_LESSONS.length})
+            {tc.tabPath}
           </button>
           <button
             onClick={() => setTab('hijaiyah')}
@@ -852,7 +944,7 @@ export const TalimView: React.FC = () => {
               tab === 'hijaiyah' ? 'bg-white dark:bg-[#0D1210] text-[#0F5132] dark:text-[#7BC49A] shadow-xs' : 'text-[#4F5E56] dark:text-[#9FB0A7]'
             }`}
           >
-            Huruf Hijaiyah (28)
+            {tc.tabHijaiyah}
           </button>
         </div>
       </div>
@@ -860,11 +952,9 @@ export const TalimView: React.FC = () => {
       {/* Multi-Metode Pembelajaran Indonesia Selector */}
       <section className="space-y-3">
         <div className="flex items-center justify-between px-0.5">
-          <h2 className="text-sm font-semibold text-[#17211C] dark:text-[#EEF2EE]">
-            Pilih Metode Pembelajaran ({TALIM_METHODS.length} Metode Populer)
-          </h2>
+          <h2 className="text-sm font-semibold text-[#17211C] dark:text-[#EEF2EE]">{tc.chooseMethod}</h2>
           <span className="text-xs font-mono tabular-nums text-[#5E6E66] dark:text-[#8FA097]">
-            Progres {overallPct}%
+            {tc.progressLabel}
           </span>
         </div>
 
@@ -913,8 +1003,8 @@ export const TalimView: React.FC = () => {
             </p>
           </div>
           <div className="md:col-span-4 space-y-1 text-xs border-t md:border-t-0 md:border-s border-[#E6ECE7] dark:border-[#1E2823] pt-3 md:pt-0 md:ps-4">
-            <p><strong className="text-[#17211C] dark:text-[#EEF2EE]">Irama:</strong> <span className="text-[#5E6E66] dark:text-[#8FA097]">{activeMethod.rhythmGuide}</span></p>
-            <p><strong className="text-[#17211C] dark:text-[#EEF2EE]">Cocok untuk:</strong> <span className="text-[#5E6E66] dark:text-[#8FA097]">{activeMethod.targetAudience}</span></p>
+            <p><strong className="text-[#17211C] dark:text-[#EEF2EE]">{tc.rhythmLabel}</strong> <span className="text-[#5E6E66] dark:text-[#8FA097]">{activeMethod.rhythmGuide}</span></p>
+            <p><strong className="text-[#17211C] dark:text-[#EEF2EE]">{tc.audienceLabel}</strong> <span className="text-[#5E6E66] dark:text-[#8FA097]">{activeMethod.targetAudience}</span></p>
           </div>
         </div>
       </section>
@@ -927,24 +1017,32 @@ export const TalimView: React.FC = () => {
           </span>
           <div>
             <p className="text-xs font-semibold text-[#0F5132] dark:text-[#7BC49A]">
-              {placementLevel ? `Level Rekomendasi: Jilid ${placementLevel}` : 'Sudah Bisa Membaca Sebagian?'}
+              {placementLevel ? tc.recLevel(placementLevel) : tc.canRead}
             </p>
             <h2 className="text-base font-semibold text-[#17211C] dark:text-[#EEF2EE] mt-0.5">
-              {placementLevel
-                ? 'Ulangi Pre-Test Penempatan Kapan Saja'
-                : 'Ikuti Pre-Test Penempatan Adaptif'}
+              {placementLevel ? tc.retakeTitle : tc.takeTitle}
             </h2>
-            <p className="text-xs text-[#4F5E56] dark:text-[#9FB0A7] mt-1 max-w-xl">
-              6 soal cepat untuk langsung membuka jilid yang sesuai dengan kemampuan Anda — tanpa harus mengulang dari Jilid 1.
-            </p>
+            <p className="text-xs text-[#4F5E56] dark:text-[#9FB0A7] mt-1 max-w-xl">{tc.pretestDesc}</p>
           </div>
         </div>
-        <button
-          onClick={startPlacement}
-          className="px-5 py-2.5 rounded-xl bg-[#0F5132] text-white text-sm font-semibold hover:bg-[#0B3E26] transition-colors whitespace-nowrap shrink-0"
-        >
-          {placementLevel ? 'Ulangi Pre-Test' : 'Mulai Pre-Test'}
-        </button>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {TALIM_LESSONS.some((l) => talimProgress[l.id]?.completed) && (
+            <button
+              type="button"
+              onClick={() => setCertOpen(true)}
+              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl border border-[#DFC27D] bg-[#FFFEFA] dark:bg-[#19221E] text-[#8A6D2F] dark:text-[#DFC27D] text-sm font-semibold hover:bg-[#FBF6E8] dark:hover:bg-[#212D27] transition-colors whitespace-nowrap"
+            >
+              <Award className="w-4 h-4" />
+              <span>{language === 'en' ? 'Certificate' : language === 'ar' ? 'الشهادة' : 'Sertifikat'}</span>
+            </button>
+          )}
+          <button
+            onClick={startPlacement}
+            className="px-5 py-2.5 rounded-xl bg-[#0F5132] text-white text-sm font-semibold hover:bg-[#0B3E26] transition-colors whitespace-nowrap shrink-0"
+          >
+            {placementLevel ? tc.retakeBtn : tc.startBtn}
+          </button>
+        </div>
       </section>
 
       {tab === 'path' ? (
@@ -1033,21 +1131,195 @@ export const TalimView: React.FC = () => {
           })}
         </div>
       ) : (
-        <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-7 gap-3">
-          {HIJAIYAH_LETTERS.map((l) => (
-            <button
-              key={l.ar}
-              onClick={() => playArabicAudio(l.ar, true)}
-              className="rounded-2xl border border-[#DCE3DD] dark:border-[#24302A] bg-white dark:bg-[#131A17] p-4 hover:border-[#0F5132] dark:hover:border-[#4E9F72] transition-all flex flex-col items-center text-center active:scale-95"
-            >
-              <span className="font-arabic text-4xl text-[#17211C] dark:text-[#EEF2EE]">{l.ar}</span>
-              <span className="mt-1 text-sm font-semibold text-[#17211C] dark:text-[#EEF2EE]">{l.name}</span>
-              <span className="mt-1 text-[10px] text-[#5E6E66] dark:text-[#8FA097] leading-snug">{l.makhraj}</span>
-              <Volume2 className={`w-3.5 h-3.5 mt-2 text-[#0F5132] dark:text-[#7BC49A] ${speakingText === l.ar ? 'animate-pulse' : 'opacity-60'}`} />
-            </button>
-          ))}
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="inline-flex p-1 rounded-xl bg-[#E9EEEA] dark:bg-[#19221E] text-xs font-semibold">
+              <button
+                type="button"
+                onClick={() => setHijaiyahMode('grid')}
+                className={`px-3 py-1.5 rounded-lg transition-colors ${
+                  hijaiyahMode === 'grid'
+                    ? 'bg-white dark:bg-[#0D1210] text-[#0F5132] dark:text-[#7BC49A] shadow-xs'
+                    : 'text-[#5E6E66] dark:text-[#8FA097]'
+                }`}
+              >
+                {language === 'en' ? 'Reference Grid' : language === 'ar' ? 'جدول الحروف' : 'Grid Referensi'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (hqDeck.length === 0 || hqDone) startHijaiyahQuiz();
+                  else setHijaiyahMode('quiz');
+                }}
+                className={`px-3 py-1.5 rounded-lg transition-colors ${
+                  hijaiyahMode === 'quiz'
+                    ? 'bg-white dark:bg-[#0D1210] text-[#0F5132] dark:text-[#7BC49A] shadow-xs'
+                    : 'text-[#5E6E66] dark:text-[#8FA097]'
+                }`}
+              >
+                {language === 'en' ? 'Flashcard Quiz' : language === 'ar' ? 'اختبار الحروف' : 'Kuis Flashcard'}
+              </button>
+            </div>
+            {hijaiyahMode === 'quiz' && !hqDone && hqDeck.length > 0 && (
+              <div className="flex items-center gap-3 text-xs font-mono tabular-nums text-[#4F5E56] dark:text-[#9FB0A7]">
+                <span>{hqIdx + 1} / {hqDeck.length}</span>
+                <span className="text-[#0F5132] dark:text-[#7BC49A] font-semibold">
+                  {language === 'en' ? 'Score' : language === 'ar' ? 'النتيجة' : 'Skor'}: {hqScore}
+                </span>
+                {hqStreak >= 2 && (
+                  <span className="text-amber-600 dark:text-amber-400 font-semibold">🔥 {hqStreak}</span>
+                )}
+              </div>
+            )}
+          </div>
+
+          {hijaiyahMode === 'grid' ? (
+            <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-7 gap-3">
+              {HIJAIYAH_LETTERS.map((l) => (
+                <button
+                  key={l.ar}
+                  onClick={() => playArabicAudio(l.ar, true)}
+                  className="rounded-2xl border border-[#DCE3DD] dark:border-[#24302A] bg-white dark:bg-[#131A17] p-4 hover:border-[#0F5132] dark:hover:border-[#4E9F72] transition-all flex flex-col items-center text-center active:scale-95"
+                >
+                  <span className="font-arabic text-4xl text-[#17211C] dark:text-[#EEF2EE]">{l.ar}</span>
+                  <span className="mt-1 text-sm font-semibold text-[#17211C] dark:text-[#EEF2EE]">{l.name}</span>
+                  <span className="mt-1 text-[10px] text-[#5E6E66] dark:text-[#8FA097] leading-snug">{l.makhraj}</span>
+                  <Volume2 className={`w-3.5 h-3.5 mt-2 text-[#0F5132] dark:text-[#7BC49A] ${speakingText === l.ar ? 'animate-pulse' : 'opacity-60'}`} />
+                </button>
+              ))}
+            </div>
+          ) : hqDone ? (
+            <div className="rounded-3xl border border-[#DCE3DD] dark:border-[#24302A] bg-white dark:bg-[#131A17] p-8 text-center space-y-4">
+              <div className="w-14 h-14 mx-auto rounded-2xl bg-[#E8F1EC] dark:bg-[#173024] text-[#0F5132] dark:text-[#8AD1A8] flex items-center justify-center">
+                <Award className="w-7 h-7" />
+              </div>
+              <h3 className="text-xl font-semibold text-[#17211C] dark:text-[#EEF2EE]">
+                {hqScore} / {hqDeck.length}
+              </h3>
+              <p className="text-sm text-[#4F5E56] dark:text-[#9FB0A7]">
+                {language === 'en'
+                  ? 'Great practice! You earned +15 XP.'
+                  : language === 'ar'
+                    ? 'تدريب رائع! لقد كسبت ١٥ نقطة خبرة.'
+                    : 'Latihan yang bagus! Anda mendapatkan +15 XP.'}
+              </p>
+              <button
+                type="button"
+                onClick={startHijaiyahQuiz}
+                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#0F5132] text-white text-sm font-semibold hover:bg-[#0B3E26]"
+              >
+                <RotateCcw className="w-4 h-4" />
+                <span>{language === 'en' ? 'Play Again' : language === 'ar' ? 'إعادة الاختبار' : 'Main Lagi'}</span>
+              </button>
+            </div>
+          ) : hqDeck[hqIdx] ? (
+            <div className="rounded-3xl border border-[#DCE3DD] dark:border-[#24302A] bg-white dark:bg-[#131A17] p-6 sm:p-8 max-w-xl mx-auto space-y-6 text-center">
+              <p className="text-xs font-medium text-[#5E6E66] dark:text-[#8FA097]">
+                {language === 'en'
+                  ? 'Which Hijaiyah letter is this?'
+                  : language === 'ar'
+                    ? 'ما اسم هذا الحرف الهجائي؟'
+                    : 'Huruf Hijaiyah apakah ini?'}
+              </p>
+              <div className="space-y-3">
+                <p className="font-arabic text-7xl text-[#0F5132] dark:text-[#8AD1A8] leading-none py-2">
+                  {hqDeck[hqIdx].ar}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => playArabicAudio(hqDeck[hqIdx].ar, true)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#E8F1EC] dark:bg-[#173024] text-[#0F5132] dark:text-[#8AD1A8] text-xs font-semibold"
+                >
+                  <Volume2 className="w-3.5 h-3.5" />
+                  <span>{language === 'en' ? 'Listen' : language === 'ar' ? 'استماع' : 'Dengar'}</span>
+                </button>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                {hqOptions.map((opt) => {
+                  const isTarget = opt.ar === hqDeck[hqIdx].ar;
+                  const isPicked = hqPicked === opt.ar;
+                  let cls =
+                    'border-[#DCE3DD] dark:border-[#24302A] bg-[#FAFBF9] dark:bg-[#0F1512] hover:border-[#0F5132]';
+                  if (hqPicked) {
+                    if (isTarget) {
+                      cls = 'border-emerald-600 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-900 dark:text-emerald-200';
+                    } else if (isPicked) {
+                      cls = 'border-rose-500 bg-rose-50 dark:bg-rose-950/50 text-rose-800 dark:text-rose-200';
+                    } else {
+                      cls = 'border-[#E6ECE7] dark:border-[#1E2823] opacity-55';
+                    }
+                  }
+                  return (
+                    <button
+                      key={opt.ar}
+                      type="button"
+                      disabled={Boolean(hqPicked)}
+                      onClick={() => {
+                        setHqPicked(opt.ar);
+                        if (isTarget) {
+                          setHqScore((s) => s + 1);
+                          setHqStreak((st) => st + 1);
+                        } else {
+                          setHqStreak(0);
+                        }
+                        playArabicAudio(hqDeck[hqIdx].ar, true);
+                      }}
+                      className={`rounded-2xl border p-3.5 text-center transition-colors ${cls}`}
+                    >
+                      <span className="block text-sm font-semibold">{opt.name}</span>
+                      <span className="block text-[10px] text-[#5E6E66] dark:text-[#8FA097] mt-0.5 line-clamp-1">
+                        {opt.makhraj}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+              {hqPicked && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextIdx = hqIdx + 1;
+                    if (nextIdx >= hqDeck.length) {
+                      setHqDone(true);
+                      addXp(15);
+                    } else {
+                      setHqIdx(nextIdx);
+                      setHqOptions(buildHqOptions(hqDeck[nextIdx]));
+                      setHqPicked(null);
+                    }
+                  }}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#0F5132] text-white text-sm font-semibold hover:bg-[#0B3E26]"
+                >
+                  <span>
+                    {hqIdx + 1 >= hqDeck.length
+                      ? language === 'en'
+                        ? 'Finish'
+                        : language === 'ar'
+                          ? 'إنهاء'
+                          : 'Selesai'
+                      : language === 'en'
+                        ? 'Next Letter'
+                        : language === 'ar'
+                          ? 'الحرف التالي'
+                          : 'Huruf Berikutnya'}
+                  </span>
+                  <ArrowRight className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+          ) : null}
         </div>
       )}
+
+      <TalimCertificateModal
+        open={certOpen}
+        learnerName={user?.displayName || (language === 'en' ? 'iqra+ Learner' : language === 'ar' ? 'متعلم iqra+' : 'Santri iqra+')}
+        methodName={activeMethod.name}
+        completedVolumes={TALIM_LESSONS.filter((l) => talimProgress[l.id]?.completed).map((l) => l.volume)}
+        totalVolumes={TALIM_LESSONS.length}
+        language={language}
+        onClose={() => setCertOpen(false)}
+      />
     </div>
   );
 };

@@ -9,6 +9,7 @@ import {
   Mic,
   Pause,
   Plus,
+  Repeat,
   RotateCcw,
   Send,
   Square,
@@ -24,7 +25,8 @@ import { formatAyahMarker, toArabicDigits } from '../lib/tajwid';
 import { countEngineFlags, getWordHighlightStatus, type MushafWordHighlight } from '../lib/wordHighlight';
 import type { NabrWordHighlightState } from './NabrTahsinPanel';
 import { UnifiedTahsinPanel } from './UnifiedTahsinPanel';
-import { playArabicWithFallback } from '../lib/qariAudio';
+import { clearMediaSession, playArabicWithFallback, updateMediaSession } from '../lib/qariAudio';
+import { ARABIC_SIZE_MAP, QARI_OPTIONS, useReaderPrefs, type ArabicFontSize, type QariId } from '../lib/readerPrefs';
 
 type TahfidzScope = 'ayat' | 'surat' | 'halaman';
 type HideMode = 'full' | 'half' | 'show';
@@ -71,6 +73,7 @@ export const TahfidzView: React.FC = () => {
     addXp,
     showToast,
   } = useApp();
+  const { prefs, updatePref } = useReaderPrefs();
 
   const [tab, setTab] = useState<'setor' | 'susun'>('setor');
   const [scope, setScope] = useState<TahfidzScope>('ayat');
@@ -103,6 +106,10 @@ export const TahfidzView: React.FC = () => {
   const [lastDurationSec, setLastDurationSec] = useState(0);
   const [recordedUrl, setRecordedUrl] = useState<string | null>(null);
   const [playingQari, setPlayingQari] = useState(false);
+  const [repeatCount, setRepeatCount] = useState<1 | 3 | 5 | 10 | 'inf'>(1);
+  const [loopStartIdx, setLoopStartIdx] = useState(0);
+  const [loopEndIdx, setLoopEndIdx] = useState(0);
+  const [loopIter, setLoopIter] = useState(0);
 
   // Teacher review submission state
   const submitClassOptions = useMemo(() => {
@@ -125,6 +132,36 @@ export const TahfidzView: React.FC = () => {
   const chunksRef = useRef<BlobPart[]>([]);
   const timerRef = useRef<number | null>(null);
   const qariAudioRef = useRef<HTMLAudioElement | null>(null);
+  const loopActiveRef = useRef(false);
+  const stageAyahsRef = useRef<StageAyah[]>([]);
+  const repeatCountRef = useRef<1 | 3 | 5 | 10 | 'inf'>(1);
+  const loopStartIdxRef = useRef(0);
+  const loopEndIdxRef = useRef(0);
+  const loopIterRef = useRef(0);
+  const prefsRef = useRef(prefs);
+
+  useEffect(() => {
+    stageAyahsRef.current = stageAyahs;
+    const maxIdx = Math.max(0, stageAyahs.length - 1);
+    setLoopStartIdx((prev) => Math.min(prev, maxIdx));
+    setLoopEndIdx((prev) => Math.min(prev, maxIdx));
+  }, [stageAyahs]);
+
+  useEffect(() => {
+    repeatCountRef.current = repeatCount;
+  }, [repeatCount]);
+
+  useEffect(() => {
+    loopStartIdxRef.current = loopStartIdx;
+  }, [loopStartIdx]);
+
+  useEffect(() => {
+    loopEndIdxRef.current = loopEndIdx;
+  }, [loopEndIdx]);
+
+  useEffect(() => {
+    prefsRef.current = prefs;
+  }, [prefs]);
 
   // Susun Ayat Game state
   const [gameSurah, setGameSurah] = useState(103);
@@ -316,31 +353,127 @@ export const TahfidzView: React.FC = () => {
     }
   };
 
+  const stopQariPlayback = useCallback(() => {
+    loopActiveRef.current = false;
+    loopIterRef.current = 0;
+    setLoopIter(0);
+    if (qariAudioRef.current) {
+      try {
+        qariAudioRef.current.pause();
+      } catch {
+        // ignore
+      }
+    }
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // ignore
+      }
+    }
+    setPlayingQari(false);
+    clearMediaSession();
+  }, []);
+
+  const playStageIdx = useCallback(
+    (idx: number, slow: boolean) => {
+      const list = stageAyahsRef.current;
+      const item = list[idx];
+      if (!item) {
+        stopQariPlayback();
+        return;
+      }
+      loopActiveRef.current = true;
+      playArabicWithFallback({
+        text: item.arabic,
+        preferredUrl: item.audioUrl,
+        surahNumber: item.surahNumber,
+        ayahNumber: item.number,
+        qariId: prefsRef.current.qari,
+        slow,
+        audioRef: qariAudioRef,
+        onStart: () => {
+          setPlayingQari(true);
+          const qObj = QARI_OPTIONS.find((q) => q.id === prefsRef.current.qari);
+          updateMediaSession({
+            title: `Tahfidz · ${item.surahName} : ${item.number}`,
+            artist: qObj?.name ?? 'Alafasy',
+            onPlay: () => playStageIdx(idx, slow),
+            onPause: () => stopQariPlayback(),
+            onStop: () => stopQariPlayback(),
+            onPrev: idx > 0 ? () => playStageIdx(idx - 1, slow) : undefined,
+            onNext: idx + 1 < stageAyahsRef.current.length ? () => playStageIdx(idx + 1, slow) : undefined,
+          });
+        },
+        onEnd: () => {
+          if (!loopActiveRef.current) {
+            setPlayingQari(false);
+            return;
+          }
+          const rStart = Math.min(loopStartIdxRef.current, loopEndIdxRef.current);
+          const rEnd = Math.min(
+            Math.max(0, stageAyahsRef.current.length - 1),
+            Math.max(loopStartIdxRef.current, loopEndIdxRef.current)
+          );
+          if (idx < rEnd && repeatCountRef.current !== 1) {
+            playStageIdx(idx + 1, slow);
+            return;
+          }
+          if (repeatCountRef.current !== 1) {
+            const nextIter = loopIterRef.current + 1;
+            const limit = repeatCountRef.current;
+            if (limit === 'inf' || nextIter < limit) {
+              loopIterRef.current = nextIter;
+              setLoopIter(nextIter);
+              playStageIdx(rStart, slow);
+              return;
+            }
+          }
+          loopActiveRef.current = false;
+          loopIterRef.current = 0;
+          setLoopIter(0);
+          setPlayingQari(false);
+        },
+        onError: () => {
+          loopActiveRef.current = false;
+          loopIterRef.current = 0;
+          setLoopIter(0);
+          setPlayingQari(false);
+          showToast(
+            language === 'en'
+              ? 'Reference audio requires an internet connection.'
+              : language === 'ar'
+                ? 'يتطلب الصوت المرجعي اتصالاً بالإنترنت.'
+                : 'Audio rujukan membutuhkan koneksi internet.'
+          );
+        },
+      });
+    },
+    [language, showToast, stopQariPlayback]
+  );
+
   const playQariAudio = (slow = false) => {
-    if (playingQari && qariAudioRef.current) {
-      qariAudioRef.current.pause();
-      setPlayingQari(false);
+    if (playingQari) {
+      stopQariPlayback();
       return;
     }
-    const first = stageAyahs[0];
-    if (!first) {
-      showToast('Audio rujukan membutuhkan koneksi internet.');
+    if (stageAyahs.length === 0) {
+      showToast(
+        language === 'en'
+          ? 'Reference audio requires an internet connection.'
+          : language === 'ar'
+            ? 'يتطلب الصوت المرجعي اتصالاً بالإنترنت.'
+            : 'Audio rujukan membutuhkan koneksi internet.'
+      );
       return;
     }
-    playArabicWithFallback({
-      text: scope === 'ayat' ? first.arabic : stageAyahs.slice(0, 3).map((a) => a.arabic).join(' '),
-      preferredUrl: scope === 'ayat' ? first.audioUrl : undefined,
-      surahNumber: scope === 'ayat' ? first.surahNumber : undefined,
-      ayahNumber: scope === 'ayat' ? first.number : undefined,
-      slow,
-      audioRef: qariAudioRef,
-      onStart: () => setPlayingQari(true),
-      onEnd: () => setPlayingQari(false),
-      onError: () => {
-        setPlayingQari(false);
-        showToast('Audio rujukan membutuhkan koneksi internet.');
-      },
-    });
+    loopIterRef.current = 0;
+    setLoopIter(0);
+    const startIdx =
+      repeatCountRef.current !== 1
+        ? Math.min(loopStartIdxRef.current, loopEndIdxRef.current)
+        : 0;
+    playStageIdx(Math.min(startIdx, stageAyahs.length - 1), slow);
   };
 
   const startSelfRecording = async () => {
@@ -445,6 +578,163 @@ export const TahfidzView: React.FC = () => {
     setGameResult(null);
   };
 
+  const tc =
+    language === 'en'
+      ? {
+          eyebrow: '03. Tahfidz & AI Memorization',
+          title: 'Memorize by Ayah, Surah & Page',
+          desc: 'Interactive memorization with official Quran Lab TajweedFormer & Nabr Live highlights, Peek Word, and SM-2 review scheduling.',
+          tabSetor: `Review (${dueItems.length})`,
+          tabSusun: 'Arrange Ayah',
+          perAyah: 'By Ayah',
+          perSurah: 'By Surah',
+          perPage: 'By Page',
+          hideFull: 'Full Test',
+          hideHalf: 'Hide 50%',
+          hideShow: 'Show All',
+          prevPage: 'Previous page',
+          nextPage: 'Next page',
+          pageShort: 'Pg.',
+          openBtn: 'Open',
+          mushafLabel: `Madinah Mushaf Page ${toArabicDigits(selectedPage)}`,
+          ayahWord: 'ayahs',
+          exact: 'Confirmed',
+          focus: 'Focus',
+          tajwidNote: 'Tajwid Notes',
+          aiFocus: (s: string, a: number) => `AI Focus: QS. ${s}:${a}`,
+          activeCount: (n: number) => `${n} active ayah(s)`,
+          allVisible: 'All words visible. Tap any word to hear pronunciation.',
+          tapPeekHint: 'Words unlock when confirmed by the engine or tapped to peek.',
+          peekBtn: 'Peek Word',
+          qariBtn: 'Play',
+          stopBtn: 'Stop',
+          loading: 'Loading verses...',
+          repeatTomorrow: 'Repeat Tomorrow',
+          okayBtn: 'Fair',
+          fluentBtn: 'Fluent (+15 XP)',
+          recTitle: 'Self-Recording Playback',
+          recBtn: 'Record',
+          recNote: 'Audio stays locally on your device for personal memorization checks.',
+          sendTitle: 'Send to Teacher',
+          sendEmpty: 'Join or create a class in the Class menu to submit memorization notes.',
+          notePh: 'Memorization note (optional)',
+          sending: 'Sending...',
+          sendBtn: 'Send to Teacher Queue',
+          addQueueTitle: 'Add Ayah to Review Queue',
+          gameCorrectToast: 'Correct verse order! +20 XP.',
+          gameCount: (i: number, n: number) => `Ayah ${toArabicDigits(i)} of ${toArabicDigits(n)}`,
+          gamePrompt: 'Arrange the Arabic words to match the meaning:',
+          gameEmpty: 'Tap words below from right to left…',
+          gameCorrect: 'MashaAllah, the verse order is correct!',
+          gameWrong: 'Not quite yet. Try rearranging or check the meaning.',
+          shuffle: 'Shuffle',
+          nextAyah: 'Next Ayah',
+          checkOrder: 'Check Order',
+        }
+      : language === 'ar'
+        ? {
+            eyebrow: '٠٣. الحفظ والمراجعة الذكية',
+            title: 'الحفظ حسب الآية والسورة والصفحة',
+            desc: 'وضع حفظ تفاعلي مع تمييز الكلمات الرسمي من Quran Lab و Nabr Live، وزر كشف الكلمة، وجدولة مراجعة SM-2.',
+            tabSetor: `مراجعة (${dueItems.length})`,
+            tabSusun: 'ترتيب الآية',
+            perAyah: 'آية',
+            perSurah: 'سورة',
+            perPage: 'صفحة',
+            hideFull: 'إخفاء كامل',
+            hideHalf: 'إخفاء ٥٠٪',
+            hideShow: 'إظهار الكل',
+            prevPage: 'الصفحة السابقة',
+            nextPage: 'الصفحة التالية',
+            pageShort: 'ص',
+            openBtn: 'فتح',
+            mushafLabel: `مصحف المدينة — صفحة ${toArabicDigits(selectedPage)}`,
+            ayahWord: 'آية',
+            exact: 'صحيح',
+            focus: 'تركيز',
+            tajwidNote: 'ملاحظات التجويد',
+            aiFocus: (s: string, a: number) => `تركيز الذكاء: ${s}:${a}`,
+            activeCount: (n: number) => `${n} آية نشطة`,
+            allVisible: 'جميع الكلمات ظاهرة. انقر على كلمة لسماع نطقها.',
+            tapPeekHint: 'تظهر الكلمات تلقائياً عند تأكيدها أو بالنقر عليها.',
+            peekBtn: 'كشف كلمة',
+            qariBtn: 'تشغيل',
+            stopBtn: 'إيقاف',
+            loading: 'جارٍ تحميل الآيات...',
+            repeatTomorrow: 'إعادة غداً',
+            okayBtn: 'جيد',
+            fluentBtn: 'متقن (+١٥ XP)',
+            recTitle: 'تسجيل الحفظ الذاتي',
+            recBtn: 'تسجيل',
+            recNote: 'يبقى التسجيل محلياً على جهازك للمراجعة الشخصية.',
+            sendTitle: 'إرسال للمعلم',
+            sendEmpty: 'انضم أو أنشئ فصلاً في قائمة الفصول لإرسال الحفظ.',
+            notePh: 'ملاحظة الحفظ (اختياري)',
+            sending: 'جارٍ الإرسال...',
+            sendBtn: 'إرسال إلى قائمة المعلم',
+            addQueueTitle: 'إضافة آية إلى قائمة المراجعة',
+            gameCorrectToast: 'ترتيب الآية صحيح! +٢٠ XP.',
+            gameCount: (i: number, n: number) => `آية ${toArabicDigits(i)} من ${toArabicDigits(n)}`,
+            gamePrompt: 'رتب الكلمات العربية حسب المعنى التالي:',
+            gameEmpty: 'انقر على الكلمات بالأسفل من اليمين إلى اليسار…',
+            gameCorrect: 'ما شاء الله، ترتيب الآية صحيح!',
+            gameWrong: 'غير مطابق بعد. أعد المحاولة أو راجع المعنى.',
+            shuffle: 'إعادة الخلط',
+            nextAyah: 'الآية التالية',
+            checkOrder: 'تحقق من الترتيب',
+          }
+        : {
+            eyebrow: '03. Tahfidz & Setor Hafalan AI',
+            title: 'Hafalan Per Ayat, Surat & Halaman',
+            desc: 'Mode hafalan interaktif dengan penanda kata resmi dari Quran Lab TajweedFormer & Nabr Live, Intip Kata, serta antrean murojaah SM-2.',
+            tabSetor: `Setor Hafalan (${dueItems.length})`,
+            tabSusun: 'Susun Ayat',
+            perAyah: 'Per Ayat',
+            perSurah: 'Per Surat',
+            perPage: 'Per Halaman',
+            hideFull: 'Uji Penuh',
+            hideHalf: 'Sembunyi 50%',
+            hideShow: 'Buka Semua',
+            prevPage: 'Halaman sebelumnya',
+            nextPage: 'Halaman berikutnya',
+            pageShort: 'Hal.',
+            openBtn: 'Buka',
+            mushafLabel: `Halaman Mushaf Madinah (${toArabicDigits(selectedPage)})`,
+            ayahWord: 'ayat',
+            exact: 'Tepat',
+            focus: 'Fokus',
+            tajwidNote: 'Catatan Tajwid',
+            aiFocus: (s: string, a: number) => `Fokus AI: QS. ${s}:${a}`,
+            activeCount: (n: number) => `${n} ayat aktif`,
+            allVisible: 'Semua kata terlihat. Ketuk kata untuk mendengar pelafalan.',
+            tapPeekHint: 'Kata terbuka otomatis saat dikonfirmasi mesin atau diketuk untuk mengintip.',
+            peekBtn: 'Intip Kata',
+            qariBtn: 'Qari',
+            stopBtn: 'Hentikan',
+            loading: 'Memuat ayat...',
+            repeatTomorrow: 'Ulang Besok',
+            okayBtn: 'Lumayan',
+            fluentBtn: 'Lancar (+15 XP)',
+            recTitle: 'Rekam Setoran Mandiri',
+            recBtn: 'Rekam',
+            recNote: 'Audio tersimpan lokal di perangkat untuk cek hafalan pribadi.',
+            sendTitle: 'Kirim Setoran ke Guru',
+            sendEmpty: 'Gabung atau buat kelas di menu Kelas untuk mengirim setoran ke guru.',
+            notePh: 'Catatan hafalan (opsional)',
+            sending: 'Mengirim...',
+            sendBtn: 'Kirim ke Antrean Guru',
+            addQueueTitle: 'Tambah Ayat ke Antrean Murojaah',
+            gameCorrectToast: 'Susunan ayat tepat! +20 XP.',
+            gameCount: (i: number, n: number) => `Ayat ${toArabicDigits(i)} dari ${toArabicDigits(n)}`,
+            gamePrompt: 'Susun kata Arab berikut sesuai arti:',
+            gameEmpty: 'Ketuk kata-kata di bawah dari kanan ke kiri…',
+            gameCorrect: 'MasyaAllah, urutan ayat benar!',
+            gameWrong: 'Belum sesuai. Coba susun kembali atau periksa arti ayatnya.',
+            shuffle: 'Acak Ulang',
+            nextAyah: 'Ayat Berikutnya',
+            checkOrder: 'Periksa Susunan',
+          };
+
   const checkOrder = async () => {
     const ok =
       chosen.length === expectedWords.length &&
@@ -452,7 +742,7 @@ export const TahfidzView: React.FC = () => {
     setGameResult(ok ? 'correct' : 'wrong');
     if (ok) {
       await addXp(20);
-      showToast('Susunan ayat tepat! +20 XP.');
+      showToast(tc.gameCorrectToast);
     }
   };
 
@@ -463,13 +753,11 @@ export const TahfidzView: React.FC = () => {
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
-          <p className="text-xs font-semibold text-[#0F5132] dark:text-[#7BC49A]">03. Tahfidz &amp; Setor Hafalan AI</p>
+          <p className="text-xs font-semibold text-[#0F5132] dark:text-[#7BC49A]">{tc.eyebrow}</p>
           <h1 className="mt-1 text-2xl sm:text-3xl font-semibold tracking-tight text-[#17211C] dark:text-[#EEF2EE]">
-            Hafalan Per Ayat, Surat &amp; Halaman
+            {tc.title}
           </h1>
-          <p className="mt-1.5 text-xs sm:text-sm text-[#4F5E56] dark:text-[#9FB0A7] max-w-2xl">
-            Mode hafalan interaktif dengan penanda kata resmi dari Quran Lab TajweedFormer &amp; Nabr Live, Intip Kata, serta antrean murojaah SM-2.
-          </p>
+          <p className="mt-1.5 text-xs sm:text-sm text-[#4F5E56] dark:text-[#9FB0A7] max-w-2xl">{tc.desc}</p>
         </div>
 
         <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#E9EEEA] dark:bg-[#19221E] self-start">
@@ -481,7 +769,7 @@ export const TahfidzView: React.FC = () => {
                 : 'text-[#4F5E56] dark:text-[#9FB0A7]'
             }`}
           >
-            Setor Hafalan ({dueItems.length})
+            {tc.tabSetor}
           </button>
           <button
             onClick={() => setTab('susun')}
@@ -491,7 +779,7 @@ export const TahfidzView: React.FC = () => {
                 : 'text-[#4F5E56] dark:text-[#9FB0A7]'
             }`}
           >
-            Susun Ayat
+            {tc.tabSusun}
           </button>
         </div>
       </div>
@@ -505,9 +793,9 @@ export const TahfidzView: React.FC = () => {
               <div className="flex flex-wrap items-center justify-between gap-2.5">
                 <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#E9EEEA] dark:bg-[#19221E]">
                   {([
-                    { id: 'ayat', label: 'Per Ayat' },
-                    { id: 'surat', label: 'Per Surat' },
-                    { id: 'halaman', label: 'Per Halaman' },
+                    { id: 'ayat', label: tc.perAyah },
+                    { id: 'surat', label: tc.perSurah },
+                    { id: 'halaman', label: tc.perPage },
                   ] as const).map((opt) => (
                     <button
                       key={opt.id}
@@ -525,9 +813,9 @@ export const TahfidzView: React.FC = () => {
 
                 <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#E9EEEA] dark:bg-[#19221E]">
                   {([
-                    { id: 'full', label: 'Uji Penuh' },
-                    { id: 'half', label: 'Sembunyi 50%' },
-                    { id: 'show', label: 'Buka Semua' },
+                    { id: 'full', label: tc.hideFull },
+                    { id: 'half', label: tc.hideHalf },
+                    { id: 'show', label: tc.hideShow },
                   ] as const).map((m) => (
                     <button
                       key={m.id}
@@ -554,12 +842,12 @@ export const TahfidzView: React.FC = () => {
                         setPageInput(String(p));
                       }}
                       className="p-2 rounded-xl border border-[#CFD8D1] dark:border-[#2C3A33] hover:bg-black/5 dark:hover:bg-white/5"
-                      aria-label="Halaman sebelumnya"
+                      aria-label={tc.prevPage}
                     >
                       <ChevronLeft className={`w-4 h-4 ${language === 'ar' ? 'rotate-180' : ''}`} />
                     </button>
                     <form onSubmit={applyPageJump} className="inline-flex items-center gap-1.5">
-                      <span className="text-xs text-[#5E6E66] dark:text-[#8FA097]">Hal.</span>
+                      <span className="text-xs text-[#5E6E66] dark:text-[#8FA097]">{tc.pageShort}</span>
                       <input
                         type="number"
                         min={1}
@@ -573,7 +861,7 @@ export const TahfidzView: React.FC = () => {
                         type="submit"
                         className="px-2.5 py-1.5 rounded-xl bg-[#E8F1EC] dark:bg-[#173024] text-[#0F5132] dark:text-[#8AD1A8] text-xs font-semibold"
                       >
-                        Buka
+                        {tc.openBtn}
                       </button>
                     </form>
                     <button
@@ -583,14 +871,12 @@ export const TahfidzView: React.FC = () => {
                         setPageInput(String(p));
                       }}
                       className="p-2 rounded-xl border border-[#CFD8D1] dark:border-[#2C3A33] hover:bg-black/5 dark:hover:bg-white/5"
-                      aria-label="Halaman berikutnya"
+                      aria-label={tc.nextPage}
                     >
                       <ChevronRight className={`w-4 h-4 ${language === 'ar' ? 'rotate-180' : ''}`} />
                     </button>
                   </div>
-                  <span className="text-[11px] text-[#5E6E66] dark:text-[#8FA097]">
-                    Halaman Mushaf Madinah ({toArabicDigits(selectedPage)})
-                  </span>
+                  <span className="text-[11px] text-[#5E6E66] dark:text-[#8FA097]">{tc.mushafLabel}</span>
                 </div>
               ) : (
                 <div className="flex flex-wrap items-center gap-2.5 pt-1">
@@ -605,7 +891,7 @@ export const TahfidzView: React.FC = () => {
                   >
                     {SURAHS.map((s) => (
                       <option key={s.number} value={s.number}>
-                        {s.number}. {s.name} ({s.ayahCount} ayat)
+                        {s.number}. {s.name} ({s.ayahCount} {tc.ayahWord})
                       </option>
                     ))}
                   </select>
@@ -618,7 +904,7 @@ export const TahfidzView: React.FC = () => {
                     >
                       {surahAyahsCache.map((a) => (
                         <option key={a.number} value={a.number}>
-                          Ayat {toArabicDigits(a.number)} ({a.number})
+                          {toArabicDigits(a.number)} ({a.number})
                         </option>
                       ))}
                     </select>
@@ -643,21 +929,19 @@ export const TahfidzView: React.FC = () => {
               <div className="flex flex-wrap items-center gap-3">
                 <span className="inline-flex items-center gap-1.5 font-medium text-emerald-800 dark:text-emerald-300">
                   <span className="w-2.5 h-2.5 rounded-full bg-emerald-500" />
-                  Tepat <strong className="font-mono tabular-nums">{highlightStats.confirmed}</strong>
+                  {tc.exact} <strong className="font-mono tabular-nums">{highlightStats.confirmed}</strong>
                 </span>
                 <span className="inline-flex items-center gap-1.5 font-medium text-[#0F5132] dark:text-[#8AD1A8]">
                   <span className="w-2.5 h-2.5 rounded-full ring-2 ring-[#0F5132] dark:ring-[#7BC49A] bg-[#E8F1EC] dark:bg-[#173024]" />
-                  Fokus <strong className="font-mono tabular-nums">{highlightStats.pending}</strong>
+                  {tc.focus} <strong className="font-mono tabular-nums">{highlightStats.pending}</strong>
                 </span>
                 <span className="inline-flex items-center gap-1.5 font-medium text-amber-800 dark:text-amber-300">
                   <span className="w-2.5 h-2.5 rounded-full bg-amber-500" />
-                  Catatan Tajwid <strong className="font-mono tabular-nums">{highlightStats.review}</strong>
+                  {tc.tajwidNote} <strong className="font-mono tabular-nums">{highlightStats.review}</strong>
                 </span>
               </div>
               <span className="text-[11px] text-[#5E6E66] dark:text-[#8FA097]">
-                {scope === 'halaman'
-                  ? `Fokus AI: QS. ${engineSurahName}:${engineAyahNum}`
-                  : `${stageAyahs.length} ayat aktif`}
+                {scope === 'halaman' ? tc.aiFocus(engineSurahName, engineAyahNum) : tc.activeCount(stageAyahs.length)}
               </span>
             </div>
 
@@ -667,39 +951,63 @@ export const TahfidzView: React.FC = () => {
                 <div>
                   <p className="text-xs font-semibold text-[#0F5132] dark:text-[#7BC49A]">
                     {scope === 'halaman'
-                      ? `Mushaf Halaman ${toArabicDigits(selectedPage)} (${selectedPage})`
+                      ? tc.mushafLabel
                       : scope === 'surat'
-                        ? `Surah ${surahMeta.name} (${surahMeta.arabicName}) · Utuh`
-                        : `QS. ${surahMeta.name} · Ayat ${toArabicDigits(selectedAyahNum)}`}
+                        ? `${surahMeta.name} (${surahMeta.arabicName})`
+                        : `QS. ${surahMeta.name} · ${toArabicDigits(selectedAyahNum)}`}
                   </p>
                   <p className="text-[11px] text-[#5E6E66] dark:text-[#8FA097] flex items-center gap-1 mt-0.5">
                     {hideMode === 'show' ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
-                    <span>
-                      {hideMode === 'show'
-                        ? 'Semua kata terlihat. Ketuk kata untuk mendengar pelafalan.'
-                        : 'Kata terbuka otomatis saat dikonfirmasi mesin atau diketuk untuk mengintip.'}
-                    </span>
+                    <span>{hideMode === 'show' ? tc.allVisible : tc.tapPeekHint}</span>
                   </p>
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    aria-label="Qari"
+                    value={prefs.qari}
+                    onChange={(e) => updatePref('qari', e.target.value as QariId)}
+                    className="rounded-xl border border-[#CFD8D1] dark:border-[#2C3A33] bg-white dark:bg-[#0D1210] px-2.5 py-1.5 text-[11px] font-medium"
+                  >
+                    {QARI_OPTIONS.map((q) => (
+                      <option key={q.id} value={q.id}>
+                        {q.shortName}
+                      </option>
+                    ))}
+                  </select>
+                  <div className="inline-flex items-center gap-0.5 rounded-lg bg-[#F1F5F2] dark:bg-[#19221E] p-0.5">
+                    {(['sm', 'md', 'lg', 'xl'] as ArabicFontSize[]).map((sz) => (
+                      <button
+                        key={sz}
+                        type="button"
+                        onClick={() => updatePref('arabicSize', sz)}
+                        className={`px-1.5 py-1 rounded-md text-[10px] font-semibold ${
+                          prefs.arabicSize === sz
+                            ? 'bg-white dark:bg-[#0D1210] text-[#0F5132] dark:text-[#7BC49A] shadow-xs'
+                            : 'text-[#5E6E66] dark:text-[#8FA097]'
+                        }`}
+                      >
+                        {sz.toUpperCase()}
+                      </button>
+                    ))}
+                  </div>
                   <button
                     onClick={peekNextWord}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800 text-xs font-semibold"
                   >
                     <Eye className="w-3.5 h-3.5" />
-                    <span>Intip Kata</span>
+                    <span>{tc.peekBtn}</span>
                   </button>
                   <button
                     onClick={() => playQariAudio(false)}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#E8F1EC] dark:bg-[#173024] text-[#0F5132] dark:text-[#8AD1A8] text-xs font-semibold"
                   >
                     {playingQari ? <Pause className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
-                    <span>Qari</span>
+                    <span>{playingQari ? tc.stopBtn : tc.qariBtn}</span>
                   </button>
                   <button
                     onClick={resetStageHighlights}
-                    title="Ulangi dari awal"
+                    aria-label={tc.shuffle}
                     className="p-1.5 rounded-xl border border-[#CFD8D1] dark:border-[#2C3A33] text-[#5E6E66] hover:bg-black/5 dark:hover:bg-white/5"
                   >
                     <RotateCcw className="w-3.5 h-3.5" />
@@ -707,15 +1015,108 @@ export const TahfidzView: React.FC = () => {
                 </div>
               </div>
 
+              {/* Repeat & A-B Range Loop Controls */}
+              {stageAyahs.length > 0 && (
+                <div className="flex flex-wrap items-center gap-2 rounded-xl bg-[#F5F8F6] dark:bg-[#16201B] border border-[#E3EAE5] dark:border-[#223029] px-3 py-2 text-[11px] text-[#3F4E46] dark:text-[#AFC0B7]">
+                  <span className="inline-flex items-center gap-1.5 font-semibold text-[#0F5132] dark:text-[#7BC49A]">
+                    <Repeat className="w-3.5 h-3.5" />
+                    <span>{language === 'en' ? 'Repeat' : language === 'ar' ? 'التكرار' : 'Ulang'}</span>
+                  </span>
+                  <select
+                    aria-label={language === 'en' ? 'Repeat count' : language === 'ar' ? 'عدد التكرار' : 'Jumlah ulang'}
+                    value={String(repeatCount)}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      const next: 1 | 3 | 5 | 10 | 'inf' =
+                        v === 'inf' ? 'inf' : (Number(v) as 1 | 3 | 5 | 10);
+                      setRepeatCount(next);
+                      repeatCountRef.current = next;
+                      setLoopIter(0);
+                      loopIterRef.current = 0;
+                    }}
+                    className="rounded-lg border border-[#CFD8D1] dark:border-[#2C3A33] bg-white dark:bg-[#0D1210] px-2 py-1 text-[11px] font-mono font-semibold text-[#17211C] dark:text-[#EEF2EE]"
+                  >
+                    <option value="1">1x</option>
+                    <option value="3">3x</option>
+                    <option value="5">5x</option>
+                    <option value="10">10x</option>
+                    <option value="inf">∞</option>
+                  </select>
+
+                  {repeatCount !== 1 && stageAyahs.length > 1 && (
+                    <>
+                      <span className="text-[#5E6E66] dark:text-[#8FA097]">A:</span>
+                      <select
+                        aria-label="A"
+                        value={loopStartIdx}
+                        onChange={(e) => {
+                          const a = Number(e.target.value);
+                          setLoopStartIdx(a);
+                          loopStartIdxRef.current = a;
+                          if (loopEndIdx < a) {
+                            setLoopEndIdx(a);
+                            loopEndIdxRef.current = a;
+                          }
+                          setLoopIter(0);
+                          loopIterRef.current = 0;
+                        }}
+                        className="rounded-lg border border-[#CFD8D1] dark:border-[#2C3A33] bg-white dark:bg-[#0D1210] px-2 py-1 text-[11px] font-mono tabular-nums"
+                      >
+                        {stageAyahs.map((ay, idx) => (
+                          <option key={`${ay.surahNumber}-${ay.number}`} value={idx}>
+                            {ay.surahNumber}:{ay.number}
+                          </option>
+                        ))}
+                      </select>
+                      <span className="text-[#5E6E66] dark:text-[#8FA097]">B:</span>
+                      <select
+                        aria-label="B"
+                        value={loopEndIdx}
+                        onChange={(e) => {
+                          const b = Number(e.target.value);
+                          setLoopEndIdx(b);
+                          loopEndIdxRef.current = b;
+                          if (loopStartIdx > b) {
+                            setLoopStartIdx(b);
+                            loopStartIdxRef.current = b;
+                          }
+                          setLoopIter(0);
+                          loopIterRef.current = 0;
+                        }}
+                        className="rounded-lg border border-[#CFD8D1] dark:border-[#2C3A33] bg-white dark:bg-[#0D1210] px-2 py-1 text-[11px] font-mono tabular-nums"
+                      >
+                        {stageAyahs.map((ay, idx) => (
+                          <option key={`${ay.surahNumber}-${ay.number}`} value={idx}>
+                            {ay.surahNumber}:{ay.number}
+                          </option>
+                        ))}
+                      </select>
+                    </>
+                  )}
+
+                  {repeatCount !== 1 && (
+                    <span className="ms-auto font-mono text-[10px] font-semibold text-[#0F5132] dark:text-[#8AD1A8] tabular-nums">
+                      {playingQari
+                        ? repeatCount === 'inf'
+                          ? `#${loopIter + 1} / ∞`
+                          : `${loopIter + 1} / ${repeatCount}`
+                        : repeatCount === 'inf'
+                          ? '∞'
+                          : `${repeatCount}x`}
+                    </span>
+                  )}
+                </div>
+              )}
+
               {loadingPassage ? (
                 <div className="py-12 flex items-center justify-center gap-2 text-sm text-[#5E6E66]">
                   <Loader2 className="w-4 h-4 animate-spin" />
-                  <span>Memuat ayat...</span>
+                  <span>{tc.loading}</span>
                 </div>
               ) : (
                 <div
                   dir="rtl"
-                  className="font-arabic text-3xl sm:text-4xl leading-[2.45] max-h-[380px] overflow-y-auto space-y-3 py-1"
+                  className={`font-arabic ${ARABIC_SIZE_MAP[prefs.arabicSize].readerCls} leading-[2.45] max-h-[380px] overflow-y-auto space-y-3 py-1`}
                 >
                   {stageAyahs.map((grp, gIdx) => {
                     const showSurahBanner =
@@ -793,13 +1194,13 @@ export const TahfidzView: React.FC = () => {
                     onClick={() => reviewTahfidzItem(activeQueueItem.id, 'ulang')}
                     className="flex-1 min-w-[100px] py-2 rounded-xl border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-semibold hover:bg-rose-50 dark:hover:bg-rose-950/30"
                   >
-                    Ulang Besok
+                    {tc.repeatTomorrow}
                   </button>
                   <button
                     onClick={() => reviewTahfidzItem(activeQueueItem.id, 'lumayan')}
                     className="flex-1 min-w-[100px] py-2 rounded-xl border border-amber-300 dark:border-amber-800 text-amber-700 dark:text-amber-300 text-xs font-semibold hover:bg-amber-50 dark:hover:bg-amber-950/30"
                   >
-                    Lumayan
+                    {tc.okayBtn}
                   </button>
                   <button
                     onClick={async () => {
@@ -808,7 +1209,7 @@ export const TahfidzView: React.FC = () => {
                     }}
                     className="flex-1 min-w-[100px] py-2 rounded-xl bg-[#0F5132] text-white text-xs font-semibold hover:bg-[#0B3E26]"
                   >
-                    Lancar (+15 XP)
+                    {tc.fluentBtn}
                   </button>
                 </div>
               )}
@@ -818,16 +1219,14 @@ export const TahfidzView: React.FC = () => {
             <div className="grid sm:grid-cols-2 gap-4">
               <div className="rounded-3xl border border-[#DCE3DD] dark:border-[#24302A] bg-white dark:bg-[#131A17] p-5 space-y-3">
                 <div className="flex items-center justify-between gap-2">
-                  <h3 className="text-sm font-semibold text-[#17211C] dark:text-[#EEF2EE]">
-                    Rekam Setoran Mandiri
-                  </h3>
+                  <h3 className="text-sm font-semibold text-[#17211C] dark:text-[#EEF2EE]">{tc.recTitle}</h3>
                   {!recording ? (
                     <button
                       onClick={startSelfRecording}
                       className="inline-flex items-center gap-1.5 rounded-xl bg-[#0F5132] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#0B3E26]"
                     >
                       <Mic className="w-3.5 h-3.5" />
-                      <span>Rekam</span>
+                      <span>{tc.recBtn}</span>
                     </button>
                   ) : (
                     <button
@@ -839,9 +1238,7 @@ export const TahfidzView: React.FC = () => {
                     </button>
                   )}
                 </div>
-                <p className="text-[11px] text-[#5E6E66] dark:text-[#8FA097]">
-                  Audio tersimpan lokal di perangkat untuk cek hafalan pribadi.
-                </p>
+                <p className="text-[11px] text-[#5E6E66] dark:text-[#8FA097]">{tc.recNote}</p>
                 {recordedUrl && !recording && (
                   <audio controls src={recordedUrl} className="w-full h-9" />
                 )}
@@ -852,17 +1249,13 @@ export const TahfidzView: React.FC = () => {
                 className="rounded-3xl border border-[#DCE3DD] dark:border-[#24302A] bg-white dark:bg-[#131A17] p-5 space-y-3"
               >
                 <div className="flex items-center justify-between gap-2">
-                  <h3 className="text-sm font-semibold text-[#17211C] dark:text-[#EEF2EE]">
-                    Kirim Setoran ke Guru
-                  </h3>
+                  <h3 className="text-sm font-semibold text-[#17211C] dark:text-[#EEF2EE]">{tc.sendTitle}</h3>
                   <span className="text-[11px] font-mono text-[#5E6E66] dark:text-[#8FA097]">
                     QS. {engineSurahName}:{engineAyahNum}
                   </span>
                 </div>
                 {submitClassOptions.length === 0 ? (
-                  <p className="text-xs text-[#5E6E66] dark:text-[#8FA097]">
-                    Gabung atau buat kelas di menu <strong>Kelas</strong> untuk mengirim setoran ke guru.
-                  </p>
+                  <p className="text-xs text-[#5E6E66] dark:text-[#8FA097]">{tc.sendEmpty}</p>
                 ) : (
                   <>
                     <select
@@ -881,7 +1274,7 @@ export const TahfidzView: React.FC = () => {
                       maxLength={240}
                       value={studentNote}
                       onChange={(e) => setStudentNote(e.target.value)}
-                      placeholder="Catatan hafalan (opsional)"
+                      placeholder={tc.notePh}
                       className="w-full rounded-xl border border-[#CFD8D1] dark:border-[#2C3A33] bg-[#FAFBF9] dark:bg-[#0D1210] px-3 py-2 text-xs"
                     />
                     <button
@@ -890,7 +1283,7 @@ export const TahfidzView: React.FC = () => {
                       className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#0F5132] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#0B3E26] disabled:opacity-50"
                     >
                       <Send className="w-3.5 h-3.5" />
-                      <span>{submitting ? 'Mengirim...' : 'Kirim ke Antrean Guru'}</span>
+                      <span>{submitting ? tc.sending : tc.sendBtn}</span>
                     </button>
                   </>
                 )}
@@ -911,9 +1304,7 @@ export const TahfidzView: React.FC = () => {
           {/* Right Sidebar: Add & Murojaah SM-2 Queue */}
           <div className="lg:col-span-4 space-y-4">
             <div className="rounded-3xl border border-[#DCE3DD] dark:border-[#24302A] bg-white dark:bg-[#131A17] p-5 space-y-3">
-              <h2 className="text-sm font-semibold text-[#17211C] dark:text-[#EEF2EE]">
-                Tambah Ayat ke Antrean Murojaah
-              </h2>
+              <h2 className="text-sm font-semibold text-[#17211C] dark:text-[#EEF2EE]">{tc.addQueueTitle}</h2>
               <div className="flex gap-2">
                 <select
                   value={addSurah}
@@ -1162,14 +1553,14 @@ export const TahfidzView: React.FC = () => {
               })}
             </select>
             <span className="text-xs text-[#5E6E66] dark:text-[#8FA097] tabular-nums">
-              Ayat {toArabicDigits(gameAyahIdx + 1)} dari {toArabicDigits(gameAyahs.length)}
+              {tc.gameCount(gameAyahIdx + 1, gameAyahs.length)}
             </span>
           </div>
 
           {currentGameAyah && (
             <div className="rounded-3xl border border-[#DCE3DD] dark:border-[#24302A] bg-white dark:bg-[#131A17] p-6 sm:p-8 space-y-6">
               <div>
-                <p className="text-xs text-[#5E6E66] dark:text-[#8FA097]">Susun kata Arab berikut sesuai arti:</p>
+                <p className="text-xs text-[#5E6E66] dark:text-[#8FA097]">{tc.gamePrompt}</p>
                 <p className="mt-1.5 text-base font-medium text-[#17211C] dark:text-[#EEF2EE]">
                   &ldquo;{currentGameAyah.translation}&rdquo;
                 </p>
@@ -1180,9 +1571,7 @@ export const TahfidzView: React.FC = () => {
                 dir="rtl"
               >
                 {chosen.length === 0 ? (
-                  <span className="text-xs text-[#708077] font-sans self-center mx-auto">
-                    Ketuk kata-kata di bawah dari kanan ke kiri…
-                  </span>
+                  <span className="text-xs text-[#708077] font-sans self-center mx-auto">{tc.gameEmpty}</span>
                 ) : (
                   chosen.map((item) => (
                     <button
@@ -1225,11 +1614,7 @@ export const TahfidzView: React.FC = () => {
                   }`}
                 >
                   {gameResult === 'correct' && <CheckCircle2 className="w-4 h-4" />}
-                  <span>
-                    {gameResult === 'correct'
-                      ? 'MasyaAllah, urutan ayat benar!'
-                      : 'Belum sesuai. Coba susun kembali atau periksa arti ayatnya.'}
-                  </span>
+                  <span>{gameResult === 'correct' ? tc.gameCorrect : tc.gameWrong}</span>
                 </div>
               )}
 
@@ -1239,7 +1624,7 @@ export const TahfidzView: React.FC = () => {
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-[#CFD8D1] dark:border-[#2C3A33] text-sm font-medium"
                 >
                   <RotateCcw className="w-4 h-4" />
-                  <span>Acak Ulang</span>
+                  <span>{tc.shuffle}</span>
                 </button>
                 <div className="flex gap-2">
                   {gameResult === 'correct' && gameAyahIdx + 1 < gameAyahs.length ? (
@@ -1247,7 +1632,7 @@ export const TahfidzView: React.FC = () => {
                       onClick={() => resetGameRound(gameAyahIdx + 1)}
                       className="px-5 py-2 rounded-xl bg-[#0F5132] text-white text-sm font-semibold hover:bg-[#0B3E26]"
                     >
-                      Ayat Berikutnya
+                      {tc.nextAyah}
                     </button>
                   ) : (
                     <button
@@ -1255,7 +1640,7 @@ export const TahfidzView: React.FC = () => {
                       disabled={chosen.length !== expectedWords.length}
                       className="px-5 py-2 rounded-xl bg-[#0F5132] text-white text-sm font-semibold hover:bg-[#0B3E26] disabled:opacity-40"
                     >
-                      Periksa Susunan
+                      {tc.checkOrder}
                     </button>
                   )}
                 </div>

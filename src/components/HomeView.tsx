@@ -33,6 +33,7 @@ import {
 import { useApp, type AccountRole, type AppView, type IbadahTool } from '../contexts/AppContext';
 import { SURAHS } from '../data/surahs';
 import { DAILY_TADABBUR_VERSES } from '../data/quranOffline';
+import { ReadingStatsCard } from './ReadingStatsCard';
 import { getHijriDisplay, getNextPrayer, getNextRamadhanCountdown } from '../lib/prayerTimes';
 import { TALIM_LESSONS } from '../data/talimLessons';
 import { DOA_LIST } from '../data/worshipData';
@@ -1340,6 +1341,9 @@ export const HomeView: React.FC = () => {
           </section>
         );
       })()}
+
+      {/* 30-Day Reading Heatmap & Milestone Badges */}
+      <ReadingStatsCard compact />
 
       {/* Tasteful Donation / Infaq Support Card */}
       <section className="rounded-3xl border border-[#E3E9E4] dark:border-[#212C27] bg-gradient-to-br from-[#FBF8F1] to-[#F3F8F4] dark:from-[#151D19] dark:to-[#111915] p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-5">

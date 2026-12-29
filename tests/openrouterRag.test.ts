@@ -225,6 +225,114 @@ await test('callOpenRouterFree retries once on EMPTY_RESPONSE using openrouter/f
   });
 });
 
+await test('callOpenRouterFree sends reasoning effort=low+exclude and strips think blocks', async () => {
+  let capturedReasoning: Record<string, unknown> | undefined;
+  await withEnv({ OPENROUTER_API_KEY: 'test-placeholder-not-real' }, async () => {
+    await withMockFetch(async (_url, init) => {
+      const body = JSON.parse(String(init?.body ?? '{}'));
+      capturedReasoning = body.reasoning;
+      assert.equal(body.model, 'openrouter/free');
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: '<think>planning json...</think>```json\n{"coreMessage":"Ringkas"}\n```',
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }, async () => {
+      const parsed = await openRouterChatJson<{ coreMessage: string }>({
+        messages: [{ role: 'user', content: 'tafhim' }],
+      });
+      assert.deepEqual(capturedReasoning, { effort: 'low', exclude: true });
+      assert.equal(parsed.coreMessage, 'Ringkas');
+    });
+  });
+});
+
+await test('callOpenRouterFree increases max_tokens on finish_reason=length empty response', async () => {
+  const tokenBudgets: number[] = [];
+  await withEnv({ OPENROUTER_API_KEY: 'test-placeholder-not-real' }, async () => {
+    await withMockFetch(async (_url, init) => {
+      const body = JSON.parse(String(init?.body ?? '{}'));
+      tokenBudgets.push(body.max_tokens);
+      assert.equal(body.model, 'openrouter/free');
+      if (tokenBudgets.length === 1) {
+        return new Response(
+          JSON.stringify({
+            choices: [{ finish_reason: 'length', message: { content: '<think>still thinking' } }],
+            usage: { completion_tokens: 1000, completion_tokens_details: { reasoning_tokens: 1000 } },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(
+        JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: '{"ok":true}' } }] }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }, async () => {
+      const text = await callOpenRouterFree({
+        messages: [{ role: 'user', content: 'length' }],
+        maxTokens: 1000,
+      });
+      assert.equal(text, '{"ok":true}');
+      assert.equal(tokenBudgets.length, 2);
+      assert.ok(tokenBudgets[1] > tokenBudgets[0], `expected higher retry max_tokens, got ${tokenBudgets.join(' -> ')}`);
+    });
+  });
+});
+
+await test('callOpenRouterFree retries without reasoning if provider rejects reasoning param with 400', async () => {
+  const hadReasoning: boolean[] = [];
+  await withEnv({ OPENROUTER_API_KEY: 'test-placeholder-not-real' }, async () => {
+    await withMockFetch(async (_url, init) => {
+      const body = JSON.parse(String(init?.body ?? '{}'));
+      hadReasoning.push(Boolean(body.reasoning));
+      if (hadReasoning.length === 1) {
+        return new Response(
+          JSON.stringify({ error: { message: 'Unsupported parameter: reasoning' } }),
+          { status: 400, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(
+        JSON.stringify({ choices: [{ message: { content: 'OK tanpa reasoning' } }] }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }, async () => {
+      const text = await callOpenRouterFree({ messages: [{ role: 'user', content: 'test' }] });
+      assert.deepEqual(hadReasoning, [true, false]);
+      assert.equal(text, 'OK tanpa reasoning');
+    });
+  });
+});
+
+await test('callOpenRouterFree retries HTTP 200 inline error payload', async () => {
+  let calls = 0;
+  await withEnv({ OPENROUTER_API_KEY: 'test-placeholder-not-real' }, async () => {
+    await withMockFetch(async () => {
+      calls += 1;
+      if (calls === 1) {
+        return new Response(
+          JSON.stringify({ error: { message: 'Upstream provider error', code: 502 } }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(
+        JSON.stringify({ choices: [{ message: { content: 'Pulih' } }] }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }, async () => {
+      const text = await callOpenRouterFree({ messages: [{ role: 'user', content: 'inline-err' }] });
+      assert.equal(calls, 2);
+      assert.equal(text, 'Pulih');
+    });
+  });
+});
+
 // --- 3. Islamic RAG Security Helpers ---
 await test('stripHtml removes scripts, styles, and tags safely', () => {
   const dirty = '<style>body{color:red}</style><script>alert(1)</script><p>Sabar &amp; <b>Sholat</b></p>';

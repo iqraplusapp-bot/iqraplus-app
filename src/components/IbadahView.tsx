@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Copy, RotateCcw, CheckCircle2, Trash2, MapPin, Loader2 } from 'lucide-react';
 import { useApp, type IbadahTool } from '../contexts/AppContext';
+import type { AppLanguage } from '../lib/i18n';
 import {
   CITIES,
   calculateDistanceToKaabaKm,
@@ -26,16 +27,347 @@ import {
 
 const KAABA_HERO = '/src/assets/images/card_kaaba_horizon_1798388944837.jpg';
 
-const TOOLS: { id: IbadahTool; label: string }[] = [
-  { id: 'jadwal', label: 'Jadwal Sholat' },
-  { id: 'kiblat', label: 'Arah Kiblat' },
-  { id: 'sholat', label: 'Panduan Sholat' },
-  { id: 'doa', label: 'Doa Harian' },
-  { id: 'dzikir', label: 'Dzikir & Tasbih' },
-  { id: 'hadits', label: 'Kuis Hadits' },
-  { id: 'ramadhan', label: 'Ramadhan & Qadha' },
-  { id: 'umroh', label: 'Panduan Umroh' },
-  { id: 'jenazah', label: 'Jenazah' },
+const TOOL_LABELS: Record<AppLanguage, Record<IbadahTool, string>> = {
+  id: {
+    jadwal: 'Jadwal Sholat',
+    kiblat: 'Arah Kiblat',
+    sholat: 'Panduan Sholat',
+    doa: 'Doa Harian',
+    dzikir: 'Dzikir & Tasbih',
+    hadits: 'Kuis Hadits',
+    ramadhan: 'Ramadhan & Qadha',
+    umroh: 'Panduan Umroh',
+    jenazah: 'Jenazah',
+  },
+  en: {
+    jadwal: 'Prayer Times',
+    kiblat: 'Qibla',
+    sholat: 'Prayer Guide',
+    doa: 'Daily Duas',
+    dzikir: 'Dhikr & Tasbih',
+    hadits: 'Hadith Quiz',
+    ramadhan: 'Ramadan & Qadha',
+    umroh: 'Umrah Guide',
+    jenazah: 'Janazah',
+  },
+  ar: {
+    jadwal: 'مواقيت الصلاة',
+    kiblat: 'القبلة',
+    sholat: 'دليل الصلاة',
+    doa: 'الأدعية اليومية',
+    dzikir: 'الأذكار والتسبيح',
+    hadits: 'اختبار الحديث',
+    ramadhan: 'رمضان والقضاء',
+    umroh: 'دليل العمرة',
+    jenazah: 'الجنازة',
+  },
+};
+
+const PRAYER_NAMES: Record<AppLanguage, Record<string, string>> = {
+  id: { Imsak: 'Imsak', Subuh: 'Subuh', Terbit: 'Terbit', Dzuhur: 'Dzuhur', Ashar: 'Ashar', Maghrib: 'Maghrib', Isya: 'Isya' },
+  en: { Imsak: 'Imsak', Subuh: 'Fajr', Terbit: 'Sunrise', Dzuhur: 'Dhuhr', Ashar: 'Asr', Maghrib: 'Maghrib', Isya: 'Isha' },
+  ar: { Imsak: 'الإمساك', Subuh: 'الفجر', Terbit: 'الشروق', Dzuhur: 'الظهر', Ashar: 'العصر', Maghrib: 'المغرب', Isya: 'العشاء' },
+};
+
+const COPY: Record<
+  AppLanguage,
+  {
+    eyebrow: string;
+    heading: string;
+    prayerTitle: (city: string) => string;
+    gpsAria: string;
+    gpsUnsupported: string;
+    gpsCityName: string;
+    gpsUpdated: string;
+    gpsDenied: string;
+    liveMakkah: string;
+    liveMadinah: string;
+    heroAlt: string;
+    qiblaTitle: (city: string) => string;
+    qiblaMeta: (deg: string, km: string) => string;
+    north: string;
+    south: string;
+    east: string;
+    west: string;
+    sensorStop: string;
+    sensorStart: string;
+    refreshGps: string;
+    qiblaNote: string;
+    doaCopied: string;
+    copyDuaAria: string;
+    allLabel: string;
+    targetPrefix: string;
+    tapToCount: string;
+    reset: string;
+    dzikirListTitle: string;
+    narratedBy: string;
+    topicLabel: string;
+    questionLabel: string;
+    askHadithAi: string;
+    hadithAiErr: string;
+    nextQuestion: string;
+    seeScore: string;
+    quizDoneTitle: string;
+    pointsUnit: string;
+    playAgain: string;
+    leaderboardTitle: string;
+    leaderboardEmpty: string;
+    ramadhanCountdownTitle: string;
+    daysUnit: string;
+    estimateLabel: string;
+    todayHijriLabel: (d: string) => string;
+    qadhaTitle: string;
+    qadhaSummary: (sched: number, done: number) => string;
+    qadhaDuplicate: string;
+    qadhaAdded: string;
+    qadhaNotePh: string;
+    qadhaScheduleBtn: string;
+    qadhaDone: string;
+    qadhaMarkDone: string;
+    deleteAria: string;
+    umrohTabs: Record<'manasik' | 'counter' | 'ziarah' | 'persiapan', string>;
+    stepLabel: (n: number) => string;
+    thawafTitle: string;
+    thawafPrayer: (lap: number) => string;
+    plusLap: string;
+    saiTitle: string;
+    saiStart: string;
+    saiOdd: string;
+    saiEven: string;
+    plusTrack: string;
+    checklistTitle: string;
+    prohibitionsTitle: string;
+    dictTitle: string;
+    emergencyPrefix: string;
+    emergencyBody: string;
+    stageLabel: (n: number) => string;
+  }
+> = {
+  id: {
+    eyebrow: 'Panduan Ibadah',
+    heading: 'Sarana Ibadah & Amalan Harian',
+    prayerTitle: (city) => `Jadwal Sholat — ${city}`,
+    gpsAria: 'Deteksi lokasi GPS',
+    gpsUnsupported: 'GPS tidak didukung di browser ini.',
+    gpsCityName: 'Lokasi GPS',
+    gpsUpdated: 'Lokasi diperbarui dari GPS.',
+    gpsDenied: 'Izin lokasi ditolak. Pilih kota secara manual.',
+    liveMakkah: 'Waktu Langsung · Masjidil Haram, Makkah',
+    liveMadinah: 'Waktu Langsung · Masjid Nabawi, Madinah',
+    heroAlt: 'Pelataran masjid saat fajar',
+    qiblaTitle: (city) => `Kompas Kiblat — ${city}`,
+    qiblaMeta: (deg, km) => `Azimut ${deg}° · Jarak ke Ka'bah ${km} km`,
+    north: 'U',
+    south: 'S',
+    east: 'T',
+    west: 'B',
+    sensorStop: 'Hentikan Sensor',
+    sensorStart: 'Aktifkan Sensor Kompas',
+    refreshGps: 'Perbarui GPS',
+    qiblaNote: 'Pada perangkat desktop tanpa magnetometer, jarum menunjukkan sudut kiblat relatif terhadap arah Utara geografis.',
+    doaCopied: 'Doa disalin.',
+    copyDuaAria: 'Salin doa',
+    allLabel: 'Semua',
+    targetPrefix: 'Target',
+    tapToCount: 'Ketuk untuk hitung',
+    reset: 'Reset',
+    dzikirListTitle: 'Daftar Dzikir Pagi & Petang',
+    narratedBy: 'HR.',
+    topicLabel: 'Topik',
+    questionLabel: 'Soal',
+    askHadithAi: 'Tanya Hikmah Hadits (AI)',
+    hadithAiErr: 'Gagal memuat penjelasan hadits.',
+    nextQuestion: 'Soal Berikutnya',
+    seeScore: 'Lihat Skor',
+    quizDoneTitle: 'Kuis Selesai',
+    pointsUnit: 'Poin',
+    playAgain: 'Main Lagi',
+    leaderboardTitle: 'Papan Peringkat',
+    leaderboardEmpty: 'Masuk atau daftar akun untuk menyimpan skor dan melihat peringkat pembelajar lainnya.',
+    ramadhanCountdownTitle: 'Hitung Mundur 1 Ramadhan',
+    daysUnit: 'hari',
+    estimateLabel: 'Perkiraan:',
+    todayHijriLabel: (d) => `Hari ini: ${d} (acuan kalender Hijriyah)`,
+    qadhaTitle: 'Kalkulator & Jadwal Qadha Puasa',
+    qadhaSummary: (sched, done) => `Validasi anti-duplikat per tanggal. Tersisa ${sched} jadwal · ${done} lunas.`,
+    qadhaDuplicate: 'Tanggal tersebut sudah tercatat di jadwal Qadha.',
+    qadhaAdded: 'Jadwal Qadha ditambahkan.',
+    qadhaNotePh: 'Catatan (opsional)',
+    qadhaScheduleBtn: 'Jadwalkan',
+    qadhaDone: 'Lunas',
+    qadhaMarkDone: 'Tandai Lunas',
+    deleteAria: 'Hapus',
+    umrohTabs: { manasik: 'Manasik', counter: "Thawaf & Sa'i", ziarah: 'Ziarah', persiapan: 'Persiapan' },
+    stepLabel: (n) => `Langkah 0${n}`,
+    thawafTitle: 'Counter Thawaf (1–7 Putaran)',
+    thawafPrayer: (lap) => `Doa putaran ${lap}:`,
+    plusLap: '+1 Putaran',
+    saiTitle: "Counter Sa'i (Shafa–Marwah)",
+    saiStart: 'Mulai dari Bukit Shafa menuju Marwah.',
+    saiOdd: 'Lintasan ganjil: Shafa → Marwah',
+    saiEven: 'Lintasan genap: Marwah → Shafa',
+    plusTrack: '+1 Lintasan',
+    checklistTitle: 'Checklist Perlengkapan',
+    prohibitionsTitle: 'Larangan Ihram',
+    dictTitle: 'Kamus Arab Harian',
+    emergencyPrefix: 'Kontak Darurat Jamaah:',
+    emergencyBody: 'KJRI Jeddah Hotline Perlindungan WNI: +966 503 609 667 · Ambulans Arab Saudi: 997.',
+    stageLabel: (n) => `Tahap 0${n}`,
+  },
+  en: {
+    eyebrow: 'Worship Guide',
+    heading: 'Daily Worship & Practice',
+    prayerTitle: (city) => `Prayer Times — ${city}`,
+    gpsAria: 'Detect GPS location',
+    gpsUnsupported: 'GPS is not supported in this browser.',
+    gpsCityName: 'GPS Location',
+    gpsUpdated: 'Location updated from GPS.',
+    gpsDenied: 'Location permission denied. Choose a city manually.',
+    liveMakkah: 'Live Time · Masjid al-Haram, Makkah',
+    liveMadinah: 'Live Time · Masjid an-Nabawi, Madinah',
+    heroAlt: 'Mosque courtyard at dawn',
+    qiblaTitle: (city) => `Qibla Compass — ${city}`,
+    qiblaMeta: (deg, km) => `Bearing ${deg}° · Distance to Kaaba ${km} km`,
+    north: 'N',
+    south: 'S',
+    east: 'E',
+    west: 'W',
+    sensorStop: 'Stop Sensor',
+    sensorStart: 'Enable Compass Sensor',
+    refreshGps: 'Update GPS',
+    qiblaNote: 'On desktop devices without a magnetometer, the needle shows the Qibla angle relative to true North.',
+    doaCopied: 'Dua copied.',
+    copyDuaAria: 'Copy dua',
+    allLabel: 'All',
+    targetPrefix: 'Target',
+    tapToCount: 'Tap to count',
+    reset: 'Reset',
+    dzikirListTitle: 'Morning & Evening Dhikr List',
+    narratedBy: 'Narrated by',
+    topicLabel: 'Topic',
+    questionLabel: 'Question',
+    askHadithAi: 'Ask Hadith Wisdom (AI)',
+    hadithAiErr: 'Could not load hadith explanation.',
+    nextQuestion: 'Next Question',
+    seeScore: 'View Score',
+    quizDoneTitle: 'Quiz Complete',
+    pointsUnit: 'Points',
+    playAgain: 'Play Again',
+    leaderboardTitle: 'Leaderboard',
+    leaderboardEmpty: 'Sign in or create an account to save your scores and view learner rankings.',
+    ramadhanCountdownTitle: 'Countdown to 1 Ramadan',
+    daysUnit: 'days',
+    estimateLabel: 'Estimated:',
+    todayHijriLabel: (d) => `Today: ${d} (Hijri calendar reference)`,
+    qadhaTitle: 'Qadha Fasting Planner',
+    qadhaSummary: (sched, done) => `Duplicate-safe per date. ${sched} scheduled · ${done} completed.`,
+    qadhaDuplicate: 'This date is already recorded in your Qadha schedule.',
+    qadhaAdded: 'Qadha fasting date added.',
+    qadhaNotePh: 'Note (optional)',
+    qadhaScheduleBtn: 'Schedule',
+    qadhaDone: 'Completed',
+    qadhaMarkDone: 'Mark Done',
+    deleteAria: 'Delete',
+    umrohTabs: { manasik: 'Rituals', counter: "Tawaf & Sa'i", ziarah: 'Sites', persiapan: 'Prep' },
+    stepLabel: (n) => `Step 0${n}`,
+    thawafTitle: 'Tawaf Counter (1–7 Circuits)',
+    thawafPrayer: (lap) => `Circuit ${lap} prayer:`,
+    plusLap: '+1 Circuit',
+    saiTitle: "Sa'i Counter (Safa–Marwah)",
+    saiStart: 'Begin from Mount Safa heading to Marwah.',
+    saiOdd: 'Odd lap: Safa → Marwah',
+    saiEven: 'Even lap: Marwah → Safa',
+    plusTrack: '+1 Lap',
+    checklistTitle: 'Packing Checklist',
+    prohibitionsTitle: 'Ihram Restrictions',
+    dictTitle: 'Daily Arabic Phrases',
+    emergencyPrefix: 'Pilgrim Emergency Contacts:',
+    emergencyBody: 'Indonesian Consulate Jeddah Hotline: +966 503 609 667 · Saudi Ambulance: 997.',
+    stageLabel: (n) => `Stage 0${n}`,
+  },
+  ar: {
+    eyebrow: 'دليل العبادات',
+    heading: 'العبادات والأعمال اليومية',
+    prayerTitle: (city) => `مواقيت الصلاة — ${city}`,
+    gpsAria: 'تحديد الموقع عبر GPS',
+    gpsUnsupported: 'نظام GPS غير مدعوم في هذا المتصفح.',
+    gpsCityName: 'موقع GPS',
+    gpsUpdated: 'تم تحديث الموقع من GPS.',
+    gpsDenied: 'تم رفض إذن الموقع. اختر المدينة يدوياً.',
+    liveMakkah: 'الوقت المباشر · المسجد الحرام، مكة',
+    liveMadinah: 'الوقت المباشر · المسجد النبوي، المدينة',
+    heroAlt: 'ساحة المسجد عند الفجر',
+    qiblaTitle: (city) => `بوصلة القبلة — ${city}`,
+    qiblaMeta: (deg, km) => `الاتجاه ${deg}° · المسافة إلى الكعبة ${km} كم`,
+    north: 'ش',
+    south: 'ج',
+    east: 'ق',
+    west: 'غ',
+    sensorStop: 'إيقاف المستشعر',
+    sensorStart: 'تفعيل مستشعر البوصلة',
+    refreshGps: 'تحديث GPS',
+    qiblaNote: 'على أجهزة الحاسوب دون مستشعر مغناطيسي، يشير المؤشر إلى زاوية القبلة نسبةً إلى الشمال الجغرافي.',
+    doaCopied: 'تم نسخ الدعاء.',
+    copyDuaAria: 'نسخ الدعاء',
+    allLabel: 'الكل',
+    targetPrefix: 'الهدف',
+    tapToCount: 'اضغط للعد',
+    reset: 'إعادة',
+    dzikirListTitle: 'قائمة أذكار الصباح والمساء',
+    narratedBy: 'رواه',
+    topicLabel: 'الموضوع',
+    questionLabel: 'سؤال',
+    askHadithAi: 'اسأل عن حكمة الحديث (AI)',
+    hadithAiErr: 'تعذر تحميل شرح الحديث.',
+    nextQuestion: 'السؤال التالي',
+    seeScore: 'عرض النتيجة',
+    quizDoneTitle: 'اكتمل الاختبار',
+    pointsUnit: 'نقطة',
+    playAgain: 'إعادة اللعب',
+    leaderboardTitle: 'لوحة المتصدرين',
+    leaderboardEmpty: 'سجّل الدخول لحفظ نتائجك ومتابعة ترتيب المتعلمين.',
+    ramadhanCountdownTitle: 'العد التنازلي لأول رمضان',
+    daysUnit: 'يوم',
+    estimateLabel: 'التقدير:',
+    todayHijriLabel: (d) => `اليوم: ${d} (مرجع التقويم الهجري)`,
+    qadhaTitle: 'جدول قضاء الصيام',
+    qadhaSummary: (sched, done) => `منع التكرار لكل تاريخ. المتبقي ${sched} · المكتمل ${done}.`,
+    qadhaDuplicate: 'هذا التاريخ مسجّل مسبقاً في جدول القضاء.',
+    qadhaAdded: 'تمت إضافة يوم القضاء.',
+    qadhaNotePh: 'ملاحظة (اختياري)',
+    qadhaScheduleBtn: 'جدولة',
+    qadhaDone: 'مكتمل',
+    qadhaMarkDone: 'تحديد كمكتمل',
+    deleteAria: 'حذف',
+    umrohTabs: { manasik: 'المناسك', counter: 'الطواف والسعي', ziarah: 'المعالم', persiapan: 'التحضير' },
+    stepLabel: (n) => `الخطوة 0${n}`,
+    thawafTitle: 'عدّاد الطواف (١–٧ أشواط)',
+    thawafPrayer: (lap) => `دعاء الشوط ${lap}:`,
+    plusLap: '+1 شوط',
+    saiTitle: 'عدّاد السعي (الصفا والمروة)',
+    saiStart: 'ابدأ من جبل الصفا متجهاً إلى المروة.',
+    saiOdd: 'شوط فردي: الصفا ← المروة',
+    saiEven: 'شوط زوجي: المروة ← الصفا',
+    plusTrack: '+1 شوط',
+    checklistTitle: 'قائمة المستلزمات',
+    prohibitionsTitle: 'محظورات الإحرام',
+    dictTitle: 'عبارات عربية يومية',
+    emergencyPrefix: 'أرقام الطوارئ للحجاج:',
+    emergencyBody: 'الخط الساخن للقنصلية الإندونيسية بجدة: 667 609 503 966+ · الإسعاف السعودي: 997.',
+    stageLabel: (n) => `المرحلة 0${n}`,
+  },
+};
+
+const TOOL_ORDER: IbadahTool[] = [
+  'jadwal',
+  'kiblat',
+  'sholat',
+  'doa',
+  'dzikir',
+  'hadits',
+  'ramadhan',
+  'umroh',
+  'jenazah',
 ];
 
 const PostureIcon: React.FC<{ posture: PrayerGuideStep['postureKey'] }> = ({ posture }) => (
@@ -98,12 +430,15 @@ export const IbadahView: React.FC = () => {
     showToast,
   } = useApp();
 
+  const c = COPY[language];
+  const localeStr = language === 'en' ? 'en-US' : language === 'ar' ? 'ar-SA' : 'id-ID';
+
   // Live clocks
   const [clocks, setClocks] = useState({ makkah: '--:--', madinah: '--:--' });
   useEffect(() => {
     const tick = () => {
       try {
-        const fmt = new Intl.DateTimeFormat('id-ID', { timeZone: 'Asia/Riyadh', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+        const fmt = new Intl.DateTimeFormat(localeStr, { timeZone: 'Asia/Riyadh', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
         const t = fmt.format(new Date());
         setClocks({ makkah: t, madinah: t });
       } catch {
@@ -113,7 +448,7 @@ export const IbadahView: React.FC = () => {
     tick();
     const id = window.setInterval(tick, 1000);
     return () => window.clearInterval(id);
-  }, []);
+  }, [localeStr]);
 
   // Qibla sensor state
   const [heading, setHeading] = useState(0);
@@ -133,22 +468,22 @@ export const IbadahView: React.FC = () => {
 
   const handleLocateGps = () => {
     if (!navigator.geolocation) {
-      showToast('GPS tidak didukung di browser ini.');
+      showToast(c.gpsUnsupported);
       return;
     }
     navigator.geolocation.getCurrentPosition(
       (pos) => {
         setCity({
-          name: 'Lokasi GPS',
-          country: 'ID',
+          name: c.gpsCityName,
+          country: 'GPS',
           lat: pos.coords.latitude,
           lng: pos.coords.longitude,
           timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-          method: 20,
+          method: city.method,
         });
-        showToast('Lokasi diperbarui dari GPS.');
+        showToast(c.gpsUpdated);
       },
-      () => showToast('Izin lokasi ditolak. Pilih kota secara manual.')
+      () => showToast(c.gpsDenied)
     );
   };
 
@@ -199,34 +534,37 @@ export const IbadahView: React.FC = () => {
       const data = await res.json();
       if (res.ok) setHadithExplain(data.explanation);
     } catch {
-      showToast('Gagal memuat penjelasan hadits.');
+      showToast(c.hadithAiErr);
     } finally {
       setHadithLoading(false);
     }
   };
 
+  const doaCategoryLabel = (cat: string) => (cat === 'Semua' ? c.allLabel : cat);
+  const narratorLabel = (n: string) => (n === 'Semua' ? c.allLabel : n);
+
   return (
     <div className="space-y-6 pb-10">
       <div>
-        <p className="text-xs font-medium text-[#0F5132] dark:text-[#7BC49A]">Panduan Ibadah</p>
+        <p className="text-xs font-medium text-[#0F5132] dark:text-[#7BC49A]">{c.eyebrow}</p>
         <h1 className="mt-1 text-3xl font-semibold tracking-tight text-[#17211C] dark:text-[#EEF2EE]">
-          Sarana Ibadah &amp; Amalan Harian
+          {c.heading}
         </h1>
       </div>
 
       {/* Scrollable clean tab bar */}
       <div className="flex items-center gap-1.5 overflow-x-auto pb-2 border-b border-[#DCE3DD] dark:border-[#24302A]">
-        {TOOLS.map((t) => (
+        {TOOL_ORDER.map((id) => (
           <button
-            key={t.id}
-            onClick={() => setIbadahTool(t.id)}
+            key={id}
+            onClick={() => setIbadahTool(id)}
             className={`px-3.5 py-2 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${
-              ibadahTool === t.id
+              ibadahTool === id
                 ? 'bg-[#0F5132] text-white'
                 : 'text-[#4F5E56] dark:text-[#9FB0A7] hover:bg-black/5 dark:hover:bg-white/5'
             }`}
           >
-            {t.label}
+            {TOOL_LABELS[language][id]}
           </button>
         ))}
       </div>
@@ -238,7 +576,7 @@ export const IbadahView: React.FC = () => {
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h2 className="text-lg font-semibold text-[#17211C] dark:text-[#EEF2EE]">
-                  Jadwal Sholat — {city.name}
+                  {c.prayerTitle(city.name)}
                 </h2>
                 <p className="text-xs text-[#5E6E66] dark:text-[#8FA097]">
                   {prayerSchedule?.hijriDate ?? getHijriDisplay()} · {prayerSchedule?.gregorianDate ?? ''}
@@ -248,18 +586,18 @@ export const IbadahView: React.FC = () => {
                 <select
                   value={city.name}
                   onChange={(e) => {
-                    const found = CITIES.find((c) => c.name === e.target.value);
+                    const found = CITIES.find((item) => item.name === e.target.value);
                     if (found) setCity(found);
                   }}
                   className="rounded-lg border border-[#CFD8D1] dark:border-[#2C3A33] bg-[#FAFBF9] dark:bg-[#0D1210] px-3 py-1.5 text-sm"
                 >
-                  {CITIES.map((c) => (
-                    <option key={c.name} value={c.name}>{c.name} ({c.country})</option>
+                  {CITIES.map((item) => (
+                    <option key={item.name} value={item.name}>{item.name} ({item.country})</option>
                   ))}
                 </select>
                 <button
                   onClick={handleLocateGps}
-                  aria-label="Deteksi lokasi GPS"
+                  aria-label={c.gpsAria}
                   className="p-2 rounded-lg border border-[#CFD8D1] dark:border-[#2C3A33] hover:bg-black/5 dark:hover:bg-white/5"
                 >
                   <MapPin className="w-4 h-4 text-[#0F5132] dark:text-[#7BC49A]" />
@@ -279,7 +617,9 @@ export const IbadahView: React.FC = () => {
                   ['Isya', prayerSchedule.Isya],
                 ].map(([label, time]) => (
                   <div key={label} className="py-3.5 flex items-center justify-between text-sm">
-                    <span className="font-medium text-[#17211C] dark:text-[#EEF2EE]">{label}</span>
+                    <span className="font-medium text-[#17211C] dark:text-[#EEF2EE]">
+                      {PRAYER_NAMES[language][label] ?? label}
+                    </span>
                     <span className="font-mono text-base font-semibold tabular-nums text-[#0F5132] dark:text-[#7BC49A]">{time}</span>
                   </div>
                 ))}
@@ -287,15 +627,15 @@ export const IbadahView: React.FC = () => {
           </div>
 
           <div className="lg:col-span-5 relative rounded-2xl overflow-hidden min-h-[260px] bg-[#16201C] text-white">
-            <img src={KAABA_HERO} alt="Pelataran masjid saat fajar" referrerPolicy="no-referrer" className="w-full h-full object-cover" />
+            <img src={KAABA_HERO} alt={c.heroAlt} referrerPolicy="no-referrer" className="w-full h-full object-cover" />
             <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/40 to-black/20" />
             <div className="absolute inset-0 p-6 flex flex-col justify-end space-y-4">
               <div>
-                <p className="text-xs text-white/75">Waktu Langsung · Masjidil Haram, Makkah</p>
+                <p className="text-xs text-white/75">{c.liveMakkah}</p>
                 <p className="mt-1 font-mono text-3xl font-semibold tabular-nums">{clocks.makkah}</p>
               </div>
               <div className="pt-3 border-t border-white/20">
-                <p className="text-xs text-white/75">Waktu Langsung · Masjid Nabawi, Madinah</p>
+                <p className="text-xs text-white/75">{c.liveMadinah}</p>
                 <p className="mt-1 font-mono text-2xl font-medium tabular-nums">{clocks.madinah}</p>
               </div>
             </div>
@@ -307,9 +647,11 @@ export const IbadahView: React.FC = () => {
       {ibadahTool === 'kiblat' && (
         <div className="max-w-xl mx-auto rounded-2xl border border-[#DCE3DD] dark:border-[#24302A] bg-white dark:bg-[#131A17] p-8 text-center space-y-6">
           <div>
-            <h2 className="text-lg font-semibold text-[#17211C] dark:text-[#EEF2EE]">Kompas Kiblat — {city.name}</h2>
+            <h2 className="text-lg font-semibold text-[#17211C] dark:text-[#EEF2EE]">
+              {c.qiblaTitle(city.name)}
+            </h2>
             <p className="text-sm text-[#5E6E66] dark:text-[#8FA097] tabular-nums mt-1">
-              Azimut {qiblaBearing.toFixed(1)}° · Jarak ke Ka&apos;bah {kaabaKm.toLocaleString('id-ID')} km
+              {c.qiblaMeta(qiblaBearing.toFixed(1), kaabaKm.toLocaleString(localeStr))}
             </p>
           </div>
 
@@ -317,10 +659,10 @@ export const IbadahView: React.FC = () => {
             <svg viewBox="0 0 240 240" className="w-full h-full">
               <circle cx="120" cy="120" r="108" fill="none" stroke="currentColor" className="text-[#DCE3DD] dark:text-[#2A3731]" strokeWidth="2" />
               <circle cx="120" cy="120" r="88" fill="none" stroke="currentColor" className="text-[#ECEFEC] dark:text-[#1E2823]" strokeWidth="1" strokeDasharray="4 4" />
-              <text x="120" y="28" textAnchor="middle" className="fill-current text-[#5E6E66] text-xs font-mono">U</text>
-              <text x="120" y="220" textAnchor="middle" className="fill-current text-[#5E6E66] text-xs font-mono">S</text>
-              <text x="215" y="124" textAnchor="middle" className="fill-current text-[#5E6E66] text-xs font-mono">T</text>
-              <text x="25" y="124" textAnchor="middle" className="fill-current text-[#5E6E66] text-xs font-mono">B</text>
+              <text x="120" y="28" textAnchor="middle" className="fill-current text-[#5E6E66] text-xs font-mono">{c.north}</text>
+              <text x="120" y="220" textAnchor="middle" className="fill-current text-[#5E6E66] text-xs font-mono">{c.south}</text>
+              <text x="215" y="124" textAnchor="middle" className="fill-current text-[#5E6E66] text-xs font-mono">{c.east}</text>
+              <text x="25" y="124" textAnchor="middle" className="fill-current text-[#5E6E66] text-xs font-mono">{c.west}</text>
               <g
                 style={{
                   transform: `rotate(${qiblaBearing - heading}deg)`,
@@ -340,18 +682,16 @@ export const IbadahView: React.FC = () => {
               onClick={() => setSensorActive((s) => !s)}
               className="px-5 py-2.5 rounded-lg bg-[#0F5132] text-white text-sm font-medium hover:bg-[#0B3E26]"
             >
-              {sensorActive ? 'Hentikan Sensor' : 'Aktifkan Sensor Kompas'}
+              {sensorActive ? c.sensorStop : c.sensorStart}
             </button>
             <button
               onClick={handleLocateGps}
               className="px-4 py-2.5 rounded-lg border border-[#CFD8D1] dark:border-[#2C3A33] text-sm font-medium"
             >
-              Perbarui GPS
+              {c.refreshGps}
             </button>
           </div>
-          <p className="text-xs text-[#5E6E66] dark:text-[#8FA097]">
-            Pada perangkat desktop tanpa magnetometer, jarum menunjukkan sudut kiblat relatif terhadap arah Utara geografis.
-          </p>
+          <p className="text-xs text-[#5E6E66] dark:text-[#8FA097]">{c.qiblaNote}</p>
         </div>
       )}
 
@@ -392,7 +732,7 @@ export const IbadahView: React.FC = () => {
                         <h3 className="text-base font-semibold text-[#17211C] dark:text-[#EEF2EE]">
                           {idx + 1}. {s.title}
                         </h3>
-                        <p className="font-arabic text-2xl text-right text-[#17211C] dark:text-[#EEF2EE]">{s.arabic}</p>
+                        <p dir="rtl" className="font-arabic text-2xl text-end text-[#17211C] dark:text-[#EEF2EE]">{s.arabic}</p>
                         <p className="text-sm italic text-[#0F5132] dark:text-[#8AD1A8]">{s.latin}</p>
                         <p className="text-sm text-[#3F4D46] dark:text-[#B8C7BF]">{s.translation}</p>
                         <p className="text-xs text-[#5E6E66] dark:text-[#8FA097]">{s.note}</p>
@@ -410,17 +750,17 @@ export const IbadahView: React.FC = () => {
       {ibadahTool === 'doa' && (
         <div className="space-y-5">
           <div className="flex flex-wrap gap-1.5">
-            {DOA_CATEGORIES.map((c) => (
+            {DOA_CATEGORIES.map((cat) => (
               <button
-                key={c}
-                onClick={() => setDoaCat(c)}
+                key={cat}
+                onClick={() => setDoaCat(cat)}
                 className={`px-3 py-1.5 text-xs font-medium rounded-lg border ${
-                  doaCat === c
+                  doaCat === cat
                     ? 'border-[#0F5132] bg-[#E8F1EC] dark:bg-[#173024] text-[#0F5132] dark:text-[#8AD1A8]'
                     : 'border-[#DCE3DD] dark:border-[#24302A]'
                 }`}
               >
-                {c}
+                {doaCategoryLabel(cat)}
               </button>
             ))}
           </div>
@@ -435,15 +775,15 @@ export const IbadahView: React.FC = () => {
                   <button
                     onClick={() => {
                       navigator.clipboard?.writeText(`${d.title}\n${d.arabic}\n${d.latin}\n${d.translation}`);
-                      showToast('Doa disalin.');
+                      showToast(c.doaCopied);
                     }}
-                    aria-label="Salin doa"
+                    aria-label={c.copyDuaAria}
                     className="p-1.5 rounded-lg text-[#5E6E66] hover:bg-black/5 dark:hover:bg-white/5"
                   >
                     <Copy className="w-4 h-4" />
                   </button>
                 </div>
-                <p className="font-arabic text-2xl text-right leading-[2.2] text-[#17211C] dark:text-[#EEF2EE]">{d.arabic}</p>
+                <p dir="rtl" className="font-arabic text-2xl text-end leading-[2.2] text-[#17211C] dark:text-[#EEF2EE]">{d.arabic}</p>
                 <p className="text-xs italic text-[#0F5132] dark:text-[#8AD1A8]">{d.latin}</p>
                 <p className="text-sm text-[#4F5E56] dark:text-[#B0BFB7]">{d.translation}</p>
               </article>
@@ -456,8 +796,10 @@ export const IbadahView: React.FC = () => {
       {ibadahTool === 'dzikir' && (
         <div className="grid lg:grid-cols-12 gap-6 items-start">
           <div className="lg:col-span-6 rounded-2xl border border-[#DCE3DD] dark:border-[#24302A] bg-white dark:bg-[#131A17] p-8 text-center space-y-5">
-            <p className="text-xs text-[#5E6E66] dark:text-[#8FA097]">{activeDzikir.period} · Target {tasbihTarget}x</p>
-            <p className="font-arabic text-4xl text-[#17211C] dark:text-[#EEF2EE]">{activeDzikir.arabic}</p>
+            <p className="text-xs text-[#5E6E66] dark:text-[#8FA097]">
+              {activeDzikir.period} · {c.targetPrefix} {tasbihTarget}x
+            </p>
+            <p dir="rtl" className="font-arabic text-4xl text-[#17211C] dark:text-[#EEF2EE]">{activeDzikir.arabic}</p>
             <p className="text-sm text-[#4F5E56] dark:text-[#9FB0A7]">{activeDzikir.latin} — {activeDzikir.meaning}</p>
 
             <button
@@ -472,36 +814,36 @@ export const IbadahView: React.FC = () => {
               className="w-44 h-44 mx-auto rounded-full bg-[#0F5132] text-white flex flex-col items-center justify-center shadow-lg active:scale-95 transition-transform"
             >
               <span className="font-mono text-5xl font-semibold tabular-nums">{tasbihCount}</span>
-              <span className="text-xs text-white/75 mt-1">Ketuk untuk hitung</span>
+              <span className="text-xs text-white/75 mt-1">{c.tapToCount}</span>
             </button>
 
             <div className="flex flex-wrap justify-center gap-2">
-              {[33, 99, 100].map((t) => (
+              {[33, 99, 100].map((targetVal) => (
                 <button
-                  key={t}
-                  onClick={() => { setTasbihTarget(t); setTasbihCount(0); }}
-                  className={`px-3 py-1.5 text-xs font-mono rounded-lg border ${tasbihTarget === t ? 'border-[#0F5132] bg-[#E8F1EC] dark:bg-[#173024] text-[#0F5132] dark:text-[#8AD1A8]' : 'border-[#DCE3DD] dark:border-[#24302A]'}`}
+                  key={targetVal}
+                  onClick={() => { setTasbihTarget(targetVal); setTasbihCount(0); }}
+                  className={`px-3 py-1.5 text-xs font-mono rounded-lg border ${tasbihTarget === targetVal ? 'border-[#0F5132] bg-[#E8F1EC] dark:bg-[#173024] text-[#0F5132] dark:text-[#8AD1A8]' : 'border-[#DCE3DD] dark:border-[#24302A]'}`}
                 >
-                  {t}x
+                  {targetVal}x
                 </button>
               ))}
               <button
                 onClick={() => setTasbihCount(0)}
                 className="inline-flex items-center gap-1 px-3 py-1.5 text-xs rounded-lg border border-[#DCE3DD] dark:border-[#24302A]"
               >
-                <RotateCcw className="w-3.5 h-3.5" /> Reset
+                <RotateCcw className="w-3.5 h-3.5" /> {c.reset}
               </button>
             </div>
           </div>
 
           <div className="lg:col-span-6 rounded-2xl border border-[#DCE3DD] dark:border-[#24302A] bg-white dark:bg-[#131A17] p-6">
-            <h3 className="text-base font-semibold text-[#17211C] dark:text-[#EEF2EE] mb-4">Daftar Dzikir Pagi &amp; Petang</h3>
+            <h3 className="text-base font-semibold text-[#17211C] dark:text-[#EEF2EE] mb-4">{c.dzikirListTitle}</h3>
             <div className="divide-y divide-[#DCE3DD] dark:divide-[#24302A]">
               {DZIKIR_ITEMS.map((d, idx) => (
                 <button
                   key={d.id}
                   onClick={() => { setTasbihIdx(idx); setTasbihTarget(d.target); setTasbihCount(0); }}
-                  className={`w-full py-3 px-2 flex items-center justify-between text-left rounded-lg ${idx === tasbihIdx ? 'bg-[#E8F1EC] dark:bg-[#173024]' : 'hover:bg-black/[0.03]'}`}
+                  className={`w-full py-3 px-2 flex items-center justify-between text-start rounded-lg ${idx === tasbihIdx ? 'bg-[#E8F1EC] dark:bg-[#173024]' : 'hover:bg-black/[0.03]'}`}
                 >
                   <div>
                     <p className="text-sm font-medium text-[#17211C] dark:text-[#EEF2EE]">{d.title}</p>
@@ -526,7 +868,7 @@ export const IbadahView: React.FC = () => {
                   onClick={() => { setNarratorFilter(n); setQIdx(0); setQPicked(null); setQScore(0); setQDone(false); setHadithExplain(null); }}
                   className={`px-3 py-1.5 text-xs font-medium rounded-lg border ${narratorFilter === n ? 'border-[#0F5132] bg-[#E8F1EC] dark:bg-[#173024] text-[#0F5132] dark:text-[#8AD1A8]' : 'border-[#DCE3DD] dark:border-[#24302A]'}`}
                 >
-                  {n}
+                  {narratorLabel(n)}
                 </button>
               ))}
             </div>
@@ -534,9 +876,9 @@ export const IbadahView: React.FC = () => {
             {!qDone && quizQuestions[qIdx] ? (
               <div className="rounded-2xl border border-[#DCE3DD] dark:border-[#24302A] bg-white dark:bg-[#131A17] p-6 space-y-5">
                 <p className="text-xs text-[#5E6E66] dark:text-[#8FA097]">
-                  HR. {quizQuestions[qIdx].narrator} · Topik {quizQuestions[qIdx].topic} · Soal {qIdx + 1}/{quizQuestions.length}
+                  {c.narratedBy} {quizQuestions[qIdx].narrator} · {c.topicLabel} {quizQuestions[qIdx].topic} · {c.questionLabel} {qIdx + 1}/{quizQuestions.length}
                 </p>
-                <p className="font-arabic text-3xl text-right text-[#17211C] dark:text-[#EEF2EE]">
+                <p dir="rtl" className="font-arabic text-3xl text-end text-[#17211C] dark:text-[#EEF2EE]">
                   {quizQuestions[qIdx].hadithSnippet}
                 </p>
                 <p className="text-base font-medium text-[#17211C] dark:text-[#EEF2EE]">{quizQuestions[qIdx].question}</p>
@@ -551,7 +893,7 @@ export const IbadahView: React.FC = () => {
                           setQPicked(idx);
                           if (correct) setQScore((s) => s + 10);
                         }}
-                        className={`rounded-xl border p-3.5 text-left text-sm font-medium transition-colors ${
+                        className={`rounded-xl border p-3.5 text-start text-sm font-medium transition-colors ${
                           qPicked !== null
                             ? correct
                               ? 'border-[#0F5132] bg-[#E8F1EC] dark:bg-[#173024] text-[#0F5132] dark:text-[#8AD1A8]'
@@ -574,7 +916,7 @@ export const IbadahView: React.FC = () => {
                       className="inline-flex items-center gap-1.5 text-xs font-medium text-[#0F5132] dark:text-[#7BC49A] hover:underline"
                     >
                       {hadithLoading && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                      <span>Tanya Hikmah Hadits (AI)</span>
+                      <span>{c.askHadithAi}</span>
                     </button>
                     <button
                       onClick={async () => {
@@ -589,7 +931,7 @@ export const IbadahView: React.FC = () => {
                       }}
                       className="px-5 py-2 rounded-lg bg-[#0F5132] text-white text-sm font-medium"
                     >
-                      {qIdx + 1 < quizQuestions.length ? 'Soal Berikutnya' : 'Lihat Skor'}
+                      {qIdx + 1 < quizQuestions.length ? c.nextQuestion : c.seeScore}
                     </button>
                   </div>
                 )}
@@ -602,29 +944,32 @@ export const IbadahView: React.FC = () => {
             ) : (
               <div className="rounded-2xl border border-[#DCE3DD] dark:border-[#24302A] bg-white dark:bg-[#131A17] p-8 text-center space-y-3">
                 <CheckCircle2 className="w-10 h-10 mx-auto text-[#0F5132] dark:text-[#7BC49A]" />
-                <h3 className="text-xl font-semibold">Kuis Selesai</h3>
-                <p className="font-mono text-2xl font-semibold tabular-nums text-[#0F5132] dark:text-[#7BC49A]">{qScore} Poin</p>
+                <h3 className="text-xl font-semibold">{c.quizDoneTitle}</h3>
+                <p className="font-mono text-2xl font-semibold tabular-nums text-[#0F5132] dark:text-[#7BC49A]">
+                  {qScore} {c.pointsUnit}
+                </p>
                 <button
                   onClick={() => { setQIdx(0); setQPicked(null); setQScore(0); setQDone(false); }}
                   className="px-5 py-2 rounded-lg bg-[#0F5132] text-white text-sm font-medium"
                 >
-                  Main Lagi
+                  {c.playAgain}
                 </button>
               </div>
             )}
           </div>
 
           <div className="lg:col-span-4 rounded-2xl border border-[#DCE3DD] dark:border-[#24302A] bg-white dark:bg-[#131A17] p-6 space-y-3">
-            <h3 className="text-base font-semibold text-[#17211C] dark:text-[#EEF2EE]">Papan Peringkat</h3>
+            <h3 className="text-base font-semibold text-[#17211C] dark:text-[#EEF2EE]">{c.leaderboardTitle}</h3>
             {leaderboard.length === 0 ? (
-              <p className="text-xs text-[#5E6E66] dark:text-[#8FA097]">
-                Masuk atau daftar akun untuk menyimpan skor dan melihat peringkat pembelajar lainnya.
-              </p>
+              <p className="text-xs text-[#5E6E66] dark:text-[#8FA097]">{c.leaderboardEmpty}</p>
             ) : (
               <div className="divide-y divide-[#DCE3DD] dark:divide-[#24302A]">
                 {leaderboard.map((row, i) => (
                   <div key={row.uid} className="py-2.5 flex items-center justify-between text-sm">
-                    <span className="truncate"><span className="font-mono text-xs text-[#5E6E66] mr-2">#{i + 1}</span>{row.displayName}</span>
+                    <span className="truncate">
+                      <span className="font-mono text-xs text-[#5E6E66] me-2">#{i + 1}</span>
+                      {row.displayName}
+                    </span>
                     <span className="font-mono text-xs tabular-nums text-[#0F5132] dark:text-[#7BC49A]">{row.xp} XP</span>
                   </div>
                 ))}
@@ -638,31 +983,36 @@ export const IbadahView: React.FC = () => {
       {ibadahTool === 'ramadhan' && (
         <div className="grid lg:grid-cols-12 gap-6 items-start">
           <div className="lg:col-span-5 rounded-2xl bg-[#0F5132] text-white p-6 space-y-3">
-            <p className="text-xs text-white/75">Hitung Mundur 1 Ramadhan</p>
-            <p className="font-mono text-4xl font-semibold tabular-nums">{ramadhan.daysRemaining} hari</p>
-            <p className="text-sm text-white/85">Perkiraan: {ramadhan.targetDate}</p>
+            <p className="text-xs text-white/75">{c.ramadhanCountdownTitle}</p>
+            <p className="font-mono text-4xl font-semibold tabular-nums">
+              {ramadhan.daysRemaining} {c.daysUnit}
+            </p>
+            <p className="text-sm text-white/85">{c.estimateLabel} {ramadhan.targetDate}</p>
             <p className="text-xs text-white/70 pt-2 border-t border-white/15">
-              Hari ini: {getHijriDisplay()} (acuan kalender Hijriyah)
+              {c.todayHijriLabel(getHijriDisplay())}
             </p>
           </div>
 
           <div className="lg:col-span-7 rounded-2xl border border-[#DCE3DD] dark:border-[#24302A] bg-white dark:bg-[#131A17] p-6 space-y-5">
             <div>
-              <h2 className="text-lg font-semibold text-[#17211C] dark:text-[#EEF2EE]">Kalkulator &amp; Jadwal Qadha Puasa</h2>
+              <h2 className="text-lg font-semibold text-[#17211C] dark:text-[#EEF2EE]">{c.qadhaTitle}</h2>
               <p className="text-xs text-[#5E6E66] dark:text-[#8FA097] mt-0.5">
-                Validasi anti-duplikat per tanggal. Tersisa {Object.values(qadhaLogs).filter((l) => l.status === 'scheduled').length} jadwal · {Object.values(qadhaLogs).filter((l) => l.status === 'completed').length} lunas.
+                {c.qadhaSummary(
+                  Object.values(qadhaLogs).filter((l) => l.status === 'scheduled').length,
+                  Object.values(qadhaLogs).filter((l) => l.status === 'completed').length
+                )}
               </p>
             </div>
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
                 if (qadhaLogs[qadhaDate]) {
-                  showToast('Tanggal tersebut sudah tercatat di jadwal Qadha.');
+                  showToast(c.qadhaDuplicate);
                   return;
                 }
                 await saveQadhaLog(qadhaDate, 'scheduled', qadhaNote.trim() || undefined);
                 setQadhaNote('');
-                showToast('Jadwal Qadha ditambahkan.');
+                showToast(c.qadhaAdded);
               }}
               className="flex flex-wrap gap-3"
             >
@@ -677,11 +1027,11 @@ export const IbadahView: React.FC = () => {
                 maxLength={120}
                 value={qadhaNote}
                 onChange={(e) => setQadhaNote(e.target.value)}
-                placeholder="Catatan (opsional)"
+                placeholder={c.qadhaNotePh}
                 className="flex-1 min-w-[160px] rounded-lg border border-[#CFD8D1] dark:border-[#2C3A33] bg-[#FAFBF9] dark:bg-[#0D1210] px-3 py-2 text-sm"
               />
               <button type="submit" className="px-4 py-2 rounded-lg bg-[#0F5132] text-white text-sm font-medium">
-                Jadwalkan
+                {c.qadhaScheduleBtn}
               </button>
             </form>
 
@@ -692,7 +1042,7 @@ export const IbadahView: React.FC = () => {
                   <div key={log.dateKey} className="py-3 flex items-center justify-between gap-3 text-sm">
                     <div>
                       <span className="font-mono tabular-nums font-medium">{log.dateKey}</span>
-                      {log.note && <span className="text-xs text-[#5E6E66] ml-2">· {log.note}</span>}
+                      {log.note && <span className="text-xs text-[#5E6E66] ms-2">· {log.note}</span>}
                     </div>
                     <div className="flex items-center gap-2">
                       <button
@@ -703,9 +1053,9 @@ export const IbadahView: React.FC = () => {
                             : 'border-amber-600 text-amber-700 dark:text-amber-400'
                         }`}
                       >
-                        {log.status === 'completed' ? 'Lunas' : 'Tandai Lunas'}
+                        {log.status === 'completed' ? c.qadhaDone : c.qadhaMarkDone}
                       </button>
-                      <button onClick={() => deleteQadhaLog(log.dateKey)} aria-label="Hapus" className="p-1 text-rose-600">
+                      <button onClick={() => deleteQadhaLog(log.dateKey)} aria-label={c.deleteAria} className="p-1 text-rose-600">
                         <Trash2 className="w-4 h-4" />
                       </button>
                     </div>
@@ -724,9 +1074,9 @@ export const IbadahView: React.FC = () => {
               <button
                 key={t}
                 onClick={() => setUmrohTab(t)}
-                className={`px-3.5 py-1.5 text-xs font-medium rounded-lg border capitalize ${umrohTab === t ? 'border-[#0F5132] bg-[#E8F1EC] dark:bg-[#173024] text-[#0F5132] dark:text-[#8AD1A8]' : 'border-[#DCE3DD] dark:border-[#24302A]'}`}
+                className={`px-3.5 py-1.5 text-xs font-medium rounded-lg border ${umrohTab === t ? 'border-[#0F5132] bg-[#E8F1EC] dark:bg-[#173024] text-[#0F5132] dark:text-[#8AD1A8]' : 'border-[#DCE3DD] dark:border-[#24302A]'}`}
               >
-                {t === 'counter' ? "Thawaf & Sa'i" : t}
+                {c.umrohTabs[t]}
               </button>
             ))}
           </div>
@@ -735,9 +1085,9 @@ export const IbadahView: React.FC = () => {
             <div className="grid md:grid-cols-2 gap-4">
               {UMROH_STEPS.map((s) => (
                 <div key={s.step} className="rounded-2xl border border-[#DCE3DD] dark:border-[#24302A] bg-white dark:bg-[#131A17] p-5 space-y-2">
-                  <p className="text-xs font-mono text-[#5E6E66]">Langkah 0{s.step}</p>
+                  <p className="text-xs font-mono text-[#5E6E66]">{c.stepLabel(s.step)}</p>
                   <h3 className="text-base font-semibold text-[#17211C] dark:text-[#EEF2EE]">{s.title}</h3>
-                  <p className="font-arabic text-2xl text-right text-[#0F5132] dark:text-[#7BC49A]">{s.arabic}</p>
+                  <p dir="rtl" className="font-arabic text-2xl text-end text-[#0F5132] dark:text-[#7BC49A]">{s.arabic}</p>
                   <p className="text-sm text-[#4F5E56] dark:text-[#9FB0A7]">{s.detail}</p>
                 </div>
               ))}
@@ -747,27 +1097,27 @@ export const IbadahView: React.FC = () => {
           {umrohTab === 'counter' && (
             <div className="grid md:grid-cols-2 gap-6">
               <div className="rounded-2xl border border-[#DCE3DD] dark:border-[#24302A] bg-white dark:bg-[#131A17] p-6 space-y-4">
-                <h3 className="text-lg font-semibold">Counter Thawaf (1–7 Putaran)</h3>
+                <h3 className="text-lg font-semibold">{c.thawafTitle}</h3>
                 <p className="font-mono text-4xl font-semibold tabular-nums text-[#0F5132] dark:text-[#7BC49A]">{thawafLap} / 7</p>
                 {thawafLap > 0 && (
                   <p className="text-xs italic text-[#4F5E56] dark:text-[#9FB0A7]">
-                    Doa putaran {thawafLap}: {THAWAF_LAP_PRAYERS[Math.min(6, thawafLap - 1)]}
+                    {c.thawafPrayer(thawafLap)} {THAWAF_LAP_PRAYERS[Math.min(6, thawafLap - 1)]}
                   </p>
                 )}
                 <div className="flex gap-2">
-                  <button onClick={() => setThawafLap((l) => Math.min(7, l + 1))} className="px-4 py-2 rounded-lg bg-[#0F5132] text-white text-sm font-medium">+1 Putaran</button>
-                  <button onClick={() => setThawafLap(0)} className="px-4 py-2 rounded-lg border border-[#CFD8D1] dark:border-[#2C3A33] text-sm">Reset</button>
+                  <button onClick={() => setThawafLap((l) => Math.min(7, l + 1))} className="px-4 py-2 rounded-lg bg-[#0F5132] text-white text-sm font-medium">{c.plusLap}</button>
+                  <button onClick={() => setThawafLap(0)} className="px-4 py-2 rounded-lg border border-[#CFD8D1] dark:border-[#2C3A33] text-sm">{c.reset}</button>
                 </div>
               </div>
               <div className="rounded-2xl border border-[#DCE3DD] dark:border-[#24302A] bg-white dark:bg-[#131A17] p-6 space-y-4">
-                <h3 className="text-lg font-semibold">Counter Sa&apos;i (Shafa–Marwah)</h3>
+                <h3 className="text-lg font-semibold">{c.saiTitle}</h3>
                 <p className="font-mono text-4xl font-semibold tabular-nums text-[#0F5132] dark:text-[#7BC49A]">{saiLap} / 7</p>
                 <p className="text-xs text-[#5E6E66] dark:text-[#8FA097]">
-                  {saiLap === 0 ? 'Mulai dari Bukit Shafa menuju Marwah.' : saiLap % 2 === 1 ? 'Lintasan ganjil: Shafa → Marwah' : 'Lintasan genap: Marwah → Shafa'}
+                  {saiLap === 0 ? c.saiStart : saiLap % 2 === 1 ? c.saiOdd : c.saiEven}
                 </p>
                 <div className="flex gap-2">
-                  <button onClick={() => setSaiLap((l) => Math.min(7, l + 1))} className="px-4 py-2 rounded-lg bg-[#0F5132] text-white text-sm font-medium">+1 Lintasan</button>
-                  <button onClick={() => setSaiLap(0)} className="px-4 py-2 rounded-lg border border-[#CFD8D1] dark:border-[#2C3A33] text-sm">Reset</button>
+                  <button onClick={() => setSaiLap((l) => Math.min(7, l + 1))} className="px-4 py-2 rounded-lg bg-[#0F5132] text-white text-sm font-medium">{c.plusTrack}</button>
+                  <button onClick={() => setSaiLap(0)} className="px-4 py-2 rounded-lg border border-[#CFD8D1] dark:border-[#2C3A33] text-sm">{c.reset}</button>
                 </div>
               </div>
             </div>
@@ -788,7 +1138,7 @@ export const IbadahView: React.FC = () => {
           {umrohTab === 'persiapan' && (
             <div className="grid lg:grid-cols-2 gap-6">
               <div className="rounded-2xl border border-[#DCE3DD] dark:border-[#24302A] bg-white dark:bg-[#131A17] p-6 space-y-3">
-                <h3 className="text-base font-semibold">Checklist Perlengkapan</h3>
+                <h3 className="text-base font-semibold">{c.checklistTitle}</h3>
                 {UMROH_CHECKLIST.map((item) => (
                   <label key={item.id} className="flex items-center gap-3 text-sm cursor-pointer">
                     <input
@@ -803,25 +1153,25 @@ export const IbadahView: React.FC = () => {
               </div>
               <div className="space-y-4">
                 <div className="rounded-2xl border border-[#DCE3DD] dark:border-[#24302A] bg-white dark:bg-[#131A17] p-6 space-y-2">
-                  <h3 className="text-base font-semibold">Larangan Ihram</h3>
+                  <h3 className="text-base font-semibold">{c.prohibitionsTitle}</h3>
                   <ul className="text-sm text-[#4F5E56] dark:text-[#9FB0A7] space-y-1 list-disc list-inside">
                     {UMROH_PROHIBITIONS.map((p) => <li key={p}>{p}</li>)}
                   </ul>
                 </div>
                 <div className="rounded-2xl border border-[#DCE3DD] dark:border-[#24302A] bg-white dark:bg-[#131A17] p-6 space-y-2">
-                  <h3 className="text-base font-semibold">Kamus Arab Harian</h3>
+                  <h3 className="text-base font-semibold">{c.dictTitle}</h3>
                   <div className="divide-y divide-[#ECEFEC] dark:divide-[#1E2823]">
                     {UMROH_ARABIC_PHRASES.map((p) => (
                       <div key={p.latin} className="py-2 flex items-center justify-between text-xs gap-3">
-                        <span className="font-arabic text-xl">{p.ar}</span>
+                        <span dir="rtl" className="font-arabic text-xl">{p.ar}</span>
                         <span className="text-[#5E6E66]">{p.latin}</span>
-                        <span className="font-medium text-right">{p.id}</span>
+                        <span className="font-medium text-end">{p.id}</span>
                       </div>
                     ))}
                   </div>
                 </div>
                 <div className="rounded-2xl border border-[#DCE3DD] dark:border-[#24302A] bg-white dark:bg-[#131A17] p-5 text-xs text-[#4F5E56] dark:text-[#9FB0A7]">
-                  <strong className="text-[#17211C] dark:text-[#EEF2EE]">Kontak Darurat Jamaah:</strong> KJRI Jeddah Hotline Perlindungan WNI: <span className="font-mono">+966 503 609 667</span> · Ambulans Arab Saudi: <span className="font-mono">997</span>.
+                  <strong className="text-[#17211C] dark:text-[#EEF2EE]">{c.emergencyPrefix}</strong> {c.emergencyBody}
                 </div>
               </div>
             </div>
@@ -834,7 +1184,7 @@ export const IbadahView: React.FC = () => {
         <div className="grid md:grid-cols-2 gap-5">
           {JENAZAH_STAGES.map((st) => (
             <div key={st.stage} className="rounded-2xl border border-[#DCE3DD] dark:border-[#24302A] bg-white dark:bg-[#131A17] p-6 space-y-3">
-              <p className="text-xs font-mono text-[#0F5132] dark:text-[#7BC49A]">Tahap 0{st.stage}</p>
+              <p className="text-xs font-mono text-[#0F5132] dark:text-[#7BC49A]">{c.stageLabel(st.stage)}</p>
               <h3 className="text-lg font-semibold text-[#17211C] dark:text-[#EEF2EE]">{st.title}</h3>
               <p className="text-sm text-[#4F5E56] dark:text-[#9FB0A7]">{st.summary}</p>
               <ul className="space-y-1.5 text-sm text-[#3F4D46] dark:text-[#B8C7BF] list-disc list-inside">

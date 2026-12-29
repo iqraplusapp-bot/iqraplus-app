@@ -8,6 +8,7 @@ import {
   Copy,
   Crosshair,
   Crown,
+  Database,
   Download,
   Globe,
   GraduationCap,
@@ -25,6 +26,7 @@ import {
   Target,
   Trash2,
   Type,
+  Upload,
   User,
   UserCheck,
   Users,
@@ -35,27 +37,32 @@ import { LANGUAGE_OPTIONS, STRINGS, type AppLanguage } from '../lib/i18n';
 import {
   clearOfflineQuranCache,
   downloadSurahPack,
+  getCachedSurahNumbers,
   getOfflineCacheStats,
   type OfflineCacheStats,
 } from '../lib/quranApi';
+import {
+  ARABIC_SIZE_MAP,
+  QARI_OPTIONS,
+  saveReaderPrefs,
+  useReaderPrefs,
+  type QariId,
+  type ReaderPrefs,
+} from '../lib/readerPrefs';
+import {
+  clearQariAudioCache,
+  downloadJuzAmmaAudio,
+  getCachedAudioStats,
+} from '../lib/qariAudio';
+import { triggerBackupDownload, validateBackupJson, type IqraBackupPayload } from '../lib/backup';
+import { usePrayerAlertsPref } from '../hooks/useReminderScheduler';
 import { PWAInstallButton } from './PWAInstallButton';
 
-const READER_PREFS_KEY = 'iqraplus_reader_prefs_v1';
 const SUPPORT_EMAIL = 'iqraplusapp@gmail.com';
 
-interface ReaderPrefs {
-  arabicSize: 'sm' | 'md' | 'lg' | 'xl';
-  showTranslation: boolean;
-  showLatin: boolean;
-  qari: string;
-}
-
-const DEFAULT_PREFS: ReaderPrefs = {
-  arabicSize: 'md',
-  showTranslation: true,
-  showLatin: true,
-  qari: 'Alafasy',
-};
+const JUZ_AMMA_SURAHS = Array.from({ length: 37 }, (_, i) => 78 + i);
+const POPULAR_SURAHS = [1, 18, 32, 36, 55, 56, 67, 112, 113, 114];
+const ALL_SURAHS = Array.from({ length: 114 }, (_, i) => i + 1);
 
 const PRAYER_METHODS: { id: number; label: string; region: string }[] = [
   { id: 20, label: 'Kemenag RI (Standard 20°/18°)', region: 'Indonesia' },
@@ -65,20 +72,6 @@ const PRAYER_METHODS: { id: number; label: string; region: string }[] = [
   { id: 2, label: 'ISNA (Islamic Society of North America)', region: 'Amerika Utara' },
   { id: 5, label: 'Egyptian General Authority', region: 'Mesir & Afrika' },
 ];
-
-const QARI_OPTIONS: { id: string; name: string }[] = [
-  { id: 'Alafasy', name: 'Mishary Rashid Alafasy' },
-  { id: 'Husary', name: 'Mahmoud Khalil Al-Husary' },
-  { id: 'Sudais', name: 'Abdurrahman As-Sudais' },
-  { id: 'Minshawi', name: 'Muhammad Siddiq Al-Minshawi' },
-];
-
-const ARABIC_SIZE_MAP: Record<ReaderPrefs['arabicSize'], { cls: string; id: string; en: string; ar: string }> = {
-  sm: { cls: 'text-xl', id: 'Kecil', en: 'Small', ar: 'صغير' },
-  md: { cls: 'text-2xl', id: 'Normal', en: 'Medium', ar: 'متوسط' },
-  lg: { cls: 'text-3xl', id: 'Besar', en: 'Large', ar: 'كبير' },
-  xl: { cls: 'text-4xl', id: 'Ekstra', en: 'XL', ar: 'كبير جداً' },
-};
 
 interface NominatimItem {
   place_id: number;
@@ -336,6 +329,17 @@ export const SettingsView: React.FC = () => {
     reminderTime,
     setReminderConfig,
     todayPagesRead,
+    bookmarks,
+    toggleBookmark,
+    updateBookmarkMeta,
+    journals,
+    saveJournal,
+    tahfidzItems,
+    addTahfidzItem,
+    qadhaLogs,
+    saveQadhaLog,
+    umrohChecked,
+    toggleUmrohCheck,
     showToast,
   } = useApp();
 
@@ -343,15 +347,11 @@ export const SettingsView: React.FC = () => {
   const s = t.settingsView;
   const c = COPY[language];
 
-  const [prefs, setPrefs] = useState<ReaderPrefs>(() => {
-    try {
-      const raw = localStorage.getItem(READER_PREFS_KEY);
-      if (raw) return { ...DEFAULT_PREFS, ...(JSON.parse(raw) as Partial<ReaderPrefs>) };
-    } catch {
-      // ignore
-    }
-    return DEFAULT_PREFS;
-  });
+  const { prefs, updatePref: setReaderPref } = useReaderPrefs();
+  const [prayerAlerts, setPrayerAlerts] = usePrayerAlertsPref();
+  const [backupStatus, setBackupStatus] = useState<{ ok: boolean; text: string } | null>(null);
+  const [restoringBackup, setRestoringBackup] = useState(false);
+  const backupInputRef = React.useRef<HTMLInputElement | null>(null);
 
   const [gpsLoading, setGpsLoading] = useState(false);
   const [cityQuery, setCityQuery] = useState('');
@@ -361,15 +361,77 @@ export const SettingsView: React.FC = () => {
 
   // Offline Surah Pack Cache state (IndexedDB)
   const [cacheStats, setCacheStats] = useState<OfflineCacheStats | null>(null);
+  const [cachedSurahNums, setCachedSurahNums] = useState<Set<number>>(new Set());
   const [downloadingPack, setDownloadingPack] = useState(false);
   const [packProgress, setPackProgress] = useState<{ done: number; total: number; name: string } | null>(null);
-
-  useEffect(() => {
-    getOfflineCacheStats().then(setCacheStats).catch(() => {});
-  }, []);
+  const [audioStats, setAudioStats] = useState<{ cached: number; total: number; allCachedCount: number } | null>(null);
+  const [downloadingAudio, setDownloadingAudio] = useState(false);
+  const [audioProgress, setAudioProgress] = useState<{ done: number; total: number; label: string } | null>(null);
+  const audioAbortRef = React.useRef<AbortController | null>(null);
 
   const refreshCacheStats = () => {
     getOfflineCacheStats().then(setCacheStats).catch(() => {});
+    getCachedSurahNumbers()
+      .then((nums) => setCachedSurahNums(new Set(nums)))
+      .catch(() => {});
+    getCachedAudioStats(prefs.qari).then(setAudioStats).catch(() => {});
+  };
+
+  useEffect(() => {
+    refreshCacheStats();
+  }, [prefs.qari]);
+
+  useEffect(() => {
+    return () => {
+      audioAbortRef.current?.abort();
+    };
+  }, []);
+
+  const handleDownloadJuzAmmaAudio = async () => {
+    if (downloadingAudio) return;
+    const ctrl = new AbortController();
+    audioAbortRef.current = ctrl;
+    setDownloadingAudio(true);
+    setAudioProgress({ done: 0, total: audioStats?.total ?? 564, label: '' });
+    const res = await downloadJuzAmmaAudio(
+      prefs.qari,
+      (done, total, label) => setAudioProgress({ done, total, label }),
+      ctrl.signal
+    );
+    setDownloadingAudio(false);
+    setAudioProgress(null);
+    audioAbortRef.current = null;
+    refreshCacheStats();
+    if (res.aborted) {
+      showToast(
+        language === 'en'
+          ? 'Audio download paused. Saved ayahs remain cached.'
+          : language === 'ar'
+            ? 'تم إيقاف تحميل الصوت. الآيات المحملة محفوظة.'
+            : 'Unduhan audio dihentikan. Ayat yang sudah terunduh tetap tersimpan.'
+      );
+    } else {
+      showToast(
+        language === 'en'
+          ? `Audio cached: ${res.ok} ayahs${res.failed > 0 ? `, ${res.failed} failed` : ''}.`
+          : language === 'ar'
+            ? `تم حفظ صوت ${res.ok} آية${res.failed > 0 ? `، وفشل ${res.failed}` : ''}.`
+            : `Audio offline tersimpan: ${res.ok} ayat${res.failed > 0 ? `, ${res.failed} gagal` : ''}.`
+      );
+    }
+  };
+
+  const handleClearAudioCache = async () => {
+    audioAbortRef.current?.abort();
+    await clearQariAudioCache();
+    refreshCacheStats();
+    showToast(
+      language === 'en'
+        ? 'Offline Qari audio cache cleared.'
+        : language === 'ar'
+          ? 'تم مسح ذاكرة صوت القارئ.'
+          : 'Cache audio Qari offline dibersihkan.'
+    );
   };
 
   const handleDownloadPack = async (label: string, surahNumbers: number[]) => {
@@ -382,13 +444,25 @@ export const SettingsView: React.FC = () => {
     setDownloadingPack(false);
     setPackProgress(null);
     refreshCacheStats();
-    showToast(`${label}: ${res.ok} surah tersimpan offline${res.failed > 0 ? `, ${res.failed} gagal` : ''}.`);
+    const msg =
+      language === 'en'
+        ? `${label}: ${res.ok} surahs saved offline${res.failed > 0 ? `, ${res.failed} failed` : ''}.`
+        : language === 'ar'
+          ? `${label}: تم حفظ ${res.ok} سورة دون إنترنت${res.failed > 0 ? `، وفشل ${res.failed}` : ''}.`
+          : `${label}: ${res.ok} surah tersimpan offline${res.failed > 0 ? `, ${res.failed} gagal` : ''}.`;
+    showToast(msg);
   };
 
   const handleClearSurahCache = async () => {
     await clearOfflineQuranCache();
     refreshCacheStats();
-    showToast('Cache surah offline dibersihkan.');
+    showToast(
+      language === 'en'
+        ? 'Offline surah cache cleared.'
+        : language === 'ar'
+          ? 'تم مسح ذاكرة السور المحلية.'
+          : 'Cache surah offline dibersihkan.'
+    );
   };
 
   const handleToggleReminder = async () => {
@@ -401,19 +475,200 @@ export const SettingsView: React.FC = () => {
       }
     }
     setReminderConfig(next, reminderTime);
-    showToast(next ? `Pengingat lokal aktif pukul ${reminderTime}.` : 'Pengingat lokal dinonaktifkan.');
+    showToast(
+      next
+        ? language === 'en'
+          ? `Local reminder set for ${reminderTime}.`
+          : language === 'ar'
+            ? `تم تفعيل التذكير المحلي الساعة ${reminderTime}.`
+            : `Pengingat lokal aktif pukul ${reminderTime}.`
+        : language === 'en'
+          ? 'Local reminder turned off.'
+          : language === 'ar'
+            ? 'تم إيقاف التذكير المحلي.'
+            : 'Pengingat lokal dinonaktifkan.'
+    );
   };
 
-  useEffect(() => {
-    try {
-      localStorage.setItem(READER_PREFS_KEY, JSON.stringify(prefs));
-    } catch {
-      // ignore
+  const handleTogglePrayerAlerts = async () => {
+    const next = !prayerAlerts;
+    if (next && typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'default') {
+      try {
+        await Notification.requestPermission();
+      } catch {
+        // ignore permission prompt errors
+      }
     }
-  }, [prefs]);
+    setPrayerAlerts(next);
+    showToast(
+      next
+        ? language === 'en'
+          ? '5 daily prayer time alerts enabled while the app is open.'
+          : language === 'ar'
+            ? 'تم تفعيل تنبيهات الصلوات الخمس أثناء فتح التطبيق.'
+            : 'Notifikasi 5 waktu sholat aktif selama aplikasi dibuka.'
+        : language === 'en'
+          ? 'Prayer time alerts turned off.'
+          : language === 'ar'
+            ? 'تم إيقاف تنبيهات أوقات الصلاة.'
+            : 'Notifikasi waktu sholat dinonaktifkan.'
+    );
+  };
+
+  const handleExportBackup = () => {
+    const payload: IqraBackupPayload = {
+      app: 'iqra+',
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      bookmarks,
+      journals,
+      tahfidzItems,
+      qadhaLogs,
+      umrohChecked,
+      readerPrefs: prefs,
+      dailyPageTarget,
+      reminderEnabled,
+      reminderTime,
+      prayerAlertsEnabled: prayerAlerts,
+    };
+    const filename = triggerBackupDownload(payload);
+    const msg =
+      language === 'en'
+        ? `Backup exported: ${filename}`
+        : language === 'ar'
+          ? `تم تصدير النسخة الاحتياطية: ${filename}`
+          : `Backup diunduh: ${filename}`;
+    setBackupStatus({ ok: true, text: msg });
+    showToast(msg);
+  };
+
+  const handleImportBackupFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setRestoringBackup(true);
+    setBackupStatus(null);
+    try {
+      const text = await file.text();
+      const validated = validateBackupJson(text);
+      if (!validated.ok) {
+        const errMsg =
+          language === 'en'
+            ? 'Invalid or unsupported backup file (expected iqra+ v1 JSON).'
+            : language === 'ar'
+              ? 'ملف النسخة الاحتياطية غير صالح أو غير مدعوم.'
+              : 'File backup tidak valid atau format versi tidak didukung.';
+        setBackupStatus({ ok: false, text: errMsg });
+        showToast(errMsg);
+        return;
+      }
+
+      const data = validated.data;
+      const existingBmIds = new Set(bookmarks.map((b) => b.id));
+      for (const bm of data.bookmarks) {
+        if (existingBmIds.has(bm.id)) {
+          await updateBookmarkMeta(bm.id, {
+            folder: bm.folder,
+            note: bm.note,
+            label: bm.label,
+          });
+        } else {
+          await toggleBookmark(bm.surahNumber, bm.surahName, bm.ayahNumber, {
+            folder: bm.folder,
+            note: bm.note,
+          });
+        }
+      }
+
+      const existingJournalIds = new Set(journals.map((j) => j.id));
+      for (const jn of data.journals) {
+        await saveJournal(
+          {
+            surahNumber: jn.surahNumber,
+            surahName: jn.surahName,
+            ayahNumber: jn.ayahNumber,
+            title: jn.title,
+            mood: jn.mood,
+            reflection: jn.reflection,
+            ...(jn.actionStep ? { actionStep: jn.actionStep } : {}),
+          },
+          existingJournalIds.has(jn.id) ? jn.id : undefined
+        );
+      }
+
+      const existingTfIds = new Set(tahfidzItems.map((it) => it.id));
+      for (const tf of data.tahfidzItems) {
+        if (!existingTfIds.has(tf.id)) {
+          await addTahfidzItem(tf.surahNumber, tf.surahName, tf.ayahNumber);
+        }
+      }
+
+      for (const [dateKey, entry] of Object.entries(data.qadhaLogs)) {
+        await saveQadhaLog(dateKey, entry.status, entry.note);
+      }
+
+      const existingUmroh = new Set(umrohChecked);
+      for (const uId of data.umrohChecked) {
+        if (!existingUmroh.has(uId)) {
+          await toggleUmrohCheck(uId);
+        }
+      }
+
+      if (data.readerPrefs) {
+        saveReaderPrefs({
+          arabicSize: data.readerPrefs.arabicSize ?? prefs.arabicSize,
+          showTranslation:
+            typeof data.readerPrefs.showTranslation === 'boolean'
+              ? data.readerPrefs.showTranslation
+              : prefs.showTranslation,
+          showLatin:
+            typeof data.readerPrefs.showLatin === 'boolean'
+              ? data.readerPrefs.showLatin
+              : prefs.showLatin,
+          qari: data.readerPrefs.qari ?? prefs.qari,
+          autoPlayNext:
+            typeof data.readerPrefs.autoPlayNext === 'boolean'
+              ? data.readerPrefs.autoPlayNext
+              : prefs.autoPlayNext,
+        });
+      }
+      if (typeof data.dailyPageTarget === 'number') {
+        setDailyPageTarget(data.dailyPageTarget);
+      }
+      if (typeof data.reminderEnabled === 'boolean' || typeof data.reminderTime === 'string') {
+        setReminderConfig(
+          typeof data.reminderEnabled === 'boolean' ? data.reminderEnabled : reminderEnabled,
+          typeof data.reminderTime === 'string' ? data.reminderTime : reminderTime
+        );
+      }
+      if (typeof data.prayerAlertsEnabled === 'boolean') {
+        setPrayerAlerts(data.prayerAlertsEnabled);
+      }
+
+      const okMsg =
+        language === 'en'
+          ? `Restored: ${data.bookmarks.length} bookmarks, ${data.journals.length} journals, ${data.tahfidzItems.length} Tahfidz items.`
+          : language === 'ar'
+            ? `تمت الاستعادة: ${data.bookmarks.length} علامة، ${data.journals.length} تدوينة، ${data.tahfidzItems.length} عنصر حفظ.`
+            : `Berhasil dipulihkan: ${data.bookmarks.length} penanda, ${data.journals.length} jurnal, ${data.tahfidzItems.length} item Tahfidz.`;
+      setBackupStatus({ ok: true, text: okMsg });
+      showToast(okMsg);
+    } catch {
+      const errMsg =
+        language === 'en'
+          ? 'Could not read backup file.'
+          : language === 'ar'
+            ? 'تعذّرت قراءة ملف النسخة الاحتياطية.'
+            : 'Gagal membaca file backup.';
+      setBackupStatus({ ok: false, text: errMsg });
+      showToast(errMsg);
+    } finally {
+      setRestoringBackup(false);
+    }
+  };
 
   const updatePref = <K extends keyof ReaderPrefs>(key: K, value: ReaderPrefs[K]) => {
-    setPrefs((prev) => ({ ...prev, [key]: value }));
+    setReaderPref(key, value);
     showToast(c.prefsSaved);
   };
 
@@ -1019,8 +1274,8 @@ export const SettingsView: React.FC = () => {
           </button>
         </div>
 
-        {/* Preferred Qari */}
-        <div className="pt-4 flex flex-wrap items-center justify-between gap-4">
+        {/* Preferred Qari & Auto-play Next */}
+        <div className="py-4 flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-2.5">
             <Headphones className="w-4 h-4 text-[#0F5132] dark:text-[#7BC49A] shrink-0" />
             <div>
@@ -1030,232 +1285,669 @@ export const SettingsView: React.FC = () => {
           </div>
           <select
             value={prefs.qari}
-            onChange={(e) => updatePref('qari', e.target.value)}
+            onChange={(e) => updatePref('qari', e.target.value as QariId)}
             className="rounded-xl border border-[#CFD8D1] dark:border-[#2C3A33] bg-[#FAFBF9] dark:bg-[#0D1210] px-3.5 py-2 text-xs sm:text-sm font-medium"
           >
             {QARI_OPTIONS.map((q) => (
               <option key={q.id} value={q.id}>
-                {q.name}
+                {q.name} — {q.style[language]}
               </option>
             ))}
           </select>
         </div>
+
+        <div className="pt-4 flex items-center justify-between gap-4">
+          <div>
+            <p className="text-sm font-medium text-[#17211C] dark:text-[#EEF2EE]">
+              {language === 'en'
+                ? 'Auto-play next ayah'
+                : language === 'ar'
+                  ? 'تشغيل الآية التالية تلقائياً'
+                  : 'Lanjut otomatis ke ayat berikutnya'}
+            </p>
+            <p className="text-xs text-[#5E6E66] dark:text-[#8FA097]">
+              {language === 'en'
+                ? 'Continuously advance recitation in the Tadarus Mushaf studio.'
+                : language === 'ar'
+                  ? 'الانتقال تلقائياً إلى الآية التالية في استوديو التدارس.'
+                  : 'Otomatis memutar ayat selanjutnya saat murattal selesai di Tadarus.'}
+            </p>
+          </div>
+          <button
+            role="switch"
+            aria-checked={prefs.autoPlayNext}
+            onClick={() => updatePref('autoPlayNext', !prefs.autoPlayNext)}
+            className={`w-11 h-6 rounded-full transition-colors p-0.5 shrink-0 ${
+              prefs.autoPlayNext ? 'bg-[#0F5132]' : 'bg-[#CBD4CE] dark:bg-[#2F3D36]'
+            }`}
+          >
+            <span
+              className={`block w-5 h-5 rounded-full bg-white shadow-xs transition-transform ${
+                prefs.autoPlayNext ? 'translate-x-5 rtl:-translate-x-5' : 'translate-x-0'
+              }`}
+            />
+          </button>
+        </div>
       </section>
 
       {/* 5. Target Harian & Pengingat Belajar */}
-      <section className="rounded-3xl border border-[#DCE3DD] dark:border-[#24302A] bg-white dark:bg-[#131A17] p-5 sm:p-6 space-y-5">
-        <div className="flex items-center gap-3">
-          <span className="w-9 h-9 rounded-xl bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300 flex items-center justify-center shrink-0">
-            <Target className="w-4 h-4" />
-          </span>
-          <div>
-            <h2 className="text-base font-semibold text-[#17211C] dark:text-[#EEF2EE]">
-              Target Harian &amp; Pengingat Belajar
-            </h2>
-            <p className="text-xs text-[#5E6E66] dark:text-[#8FA097]">
-              Atur target halaman harian dan pengingat lokal browser untuk menjaga konsistensi streak.
-            </p>
-          </div>
-        </div>
-
-        <div className="grid sm:grid-cols-2 gap-4 items-center">
-          <div className="space-y-2">
-            <div className="flex items-center justify-between text-xs">
-              <span className="font-medium text-[#17211C] dark:text-[#EEF2EE]">Target halaman / hari</span>
-              <span className="font-mono font-semibold text-[#0F5132] dark:text-[#7BC49A] tabular-nums">
-                {dailyPageTarget} hlm (hari ini: {todayPagesRead.toFixed(1)})
+      {(() => {
+        const dc =
+          language === 'en'
+            ? {
+                title: 'Daily Target & Study Reminder',
+                desc: 'Set a daily page target and local browser reminder to keep your streak consistent.',
+                targetLabel: 'Daily page target',
+                todayShort: `pg (today: ${todayPagesRead.toFixed(1)})`,
+                reminderTitle: 'Local Daily Reminder',
+                reminderDesc: 'Stored on this device',
+              }
+            : language === 'ar'
+              ? {
+                  title: 'الهدف اليومي والتذكير',
+                  desc: 'حدد عدد الصفحات اليومي وتذكير المتصفح المحلي للحفاظ على استمرارية السلسلة.',
+                  targetLabel: 'الهدف اليومي للصفحات',
+                  todayShort: `ص (اليوم: ${todayPagesRead.toFixed(1)})`,
+                  reminderTitle: 'تذكير يومي محلي',
+                  reminderDesc: 'محفوظ على هذا الجهاز',
+                }
+              : {
+                  title: 'Target Harian & Pengingat Belajar',
+                  desc: 'Atur target halaman harian dan pengingat lokal browser untuk menjaga konsistensi streak.',
+                  targetLabel: 'Target halaman / hari',
+                  todayShort: `hlm (hari ini: ${todayPagesRead.toFixed(1)})`,
+                  reminderTitle: 'Pengingat Harian Lokal',
+                  reminderDesc: 'Disimpan di perangkat ini',
+                };
+        return (
+          <section className="rounded-3xl border border-[#DCE3DD] dark:border-[#24302A] bg-white dark:bg-[#131A17] p-5 sm:p-6 space-y-5">
+            <div className="flex items-center gap-3">
+              <span className="w-9 h-9 rounded-xl bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300 flex items-center justify-center shrink-0">
+                <Target className="w-4 h-4" />
               </span>
-            </div>
-            <input
-              type="range"
-              min={0.5}
-              max={20}
-              step={0.5}
-              value={dailyPageTarget}
-              onChange={(e) => setDailyPageTarget(Number(e.target.value))}
-              className="w-full accent-[#0F5132]"
-            />
-          </div>
-
-          <div className="rounded-2xl bg-[#F4F7F4] dark:bg-[#19221E] p-3.5 flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <Bell className="w-4 h-4 text-[#0F5132] dark:text-[#7BC49A] shrink-0" />
-              <div className="min-w-0">
-                <p className="text-xs font-semibold text-[#17211C] dark:text-[#EEF2EE]">Pengingat Harian Lokal</p>
-                <p className="text-[11px] text-[#5E6E66] dark:text-[#8FA097]">Disimpan di perangkat ini</p>
+              <div>
+                <h2 className="text-base font-semibold text-[#17211C] dark:text-[#EEF2EE]">{dc.title}</h2>
+                <p className="text-xs text-[#5E6E66] dark:text-[#8FA097]">{dc.desc}</p>
               </div>
             </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <input
-                type="time"
-                value={reminderTime}
-                onChange={(e) => setReminderConfig(reminderEnabled, e.target.value)}
-                className="rounded-lg border border-[#CFD8D1] dark:border-[#2C3A33] bg-white dark:bg-[#0D1210] px-2 py-1 text-xs font-mono"
-              />
+
+            <div className="grid sm:grid-cols-2 gap-4 items-center">
+              <div className="space-y-2">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-medium text-[#17211C] dark:text-[#EEF2EE]">{dc.targetLabel}</span>
+                  <span className="font-mono font-semibold text-[#0F5132] dark:text-[#7BC49A] tabular-nums">
+                    {dailyPageTarget} {dc.todayShort}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0.5}
+                  max={20}
+                  step={0.5}
+                  value={dailyPageTarget}
+                  onChange={(e) => setDailyPageTarget(Number(e.target.value))}
+                  className="w-full accent-[#0F5132]"
+                />
+              </div>
+
+              <div className="rounded-2xl bg-[#F4F7F4] dark:bg-[#19221E] p-3.5 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <Bell className="w-4 h-4 text-[#0F5132] dark:text-[#7BC49A] shrink-0" />
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-[#17211C] dark:text-[#EEF2EE]">{dc.reminderTitle}</p>
+                    <p className="text-[11px] text-[#5E6E66] dark:text-[#8FA097]">{dc.reminderDesc}</p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <input
+                    type="time"
+                    value={reminderTime}
+                    onChange={(e) => setReminderConfig(reminderEnabled, e.target.value)}
+                    className="rounded-lg border border-[#CFD8D1] dark:border-[#2C3A33] bg-white dark:bg-[#0D1210] px-2 py-1 text-xs font-mono"
+                  />
+                  <button
+                    role="switch"
+                    aria-checked={reminderEnabled}
+                    onClick={handleToggleReminder}
+                    className={`w-10 h-5.5 rounded-full transition-colors p-0.5 shrink-0 ${
+                      reminderEnabled ? 'bg-[#0F5132]' : 'bg-[#CBD4CE] dark:bg-[#2F3D36]'
+                    }`}
+                  >
+                    <span
+                      className={`block w-4.5 h-4.5 rounded-full bg-white shadow-xs transition-transform ${
+                        reminderEnabled ? 'translate-x-4.5 rtl:-translate-x-4.5' : 'translate-x-0'
+                      }`}
+                    />
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* 5 Prayer Time Alerts Toggle */}
+            <div className="pt-3 border-t border-[#E6ECE7] dark:border-[#1E2823] flex items-center justify-between gap-4">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Bell className="w-4 h-4 text-[#0F5132] dark:text-[#7BC49A] shrink-0" />
+                <div className="min-w-0">
+                  <p className="text-xs sm:text-sm font-medium text-[#17211C] dark:text-[#EEF2EE]">
+                    {language === 'en'
+                      ? '5 Daily Prayer Time Alerts'
+                      : language === 'ar'
+                        ? 'تنبيهات الصلوات الخمس'
+                        : 'Notifikasi 5 Waktu Sholat'}
+                  </p>
+                  <p className="text-[11px] text-[#5E6E66] dark:text-[#8FA097]">
+                    {language === 'en'
+                      ? `In-app banner & browser notification for ${city.name} while open.`
+                      : language === 'ar'
+                        ? `تنبيه داخل التطبيق وإشعار المتصفح لمواقيت ${city.name} أثناء الفتح.`
+                        : `Banner dalam aplikasi & notifikasi browser untuk ${city.name} selama aplikasi terbuka.`}
+                  </p>
+                </div>
+              </div>
               <button
                 role="switch"
-                aria-checked={reminderEnabled}
-                onClick={handleToggleReminder}
-                className={`w-10 h-5.5 rounded-full transition-colors p-0.5 shrink-0 ${
-                  reminderEnabled ? 'bg-[#0F5132]' : 'bg-[#CBD4CE] dark:bg-[#2F3D36]'
+                aria-checked={prayerAlerts}
+                onClick={handleTogglePrayerAlerts}
+                className={`w-11 h-6 rounded-full transition-colors p-0.5 shrink-0 ${
+                  prayerAlerts ? 'bg-[#0F5132]' : 'bg-[#CBD4CE] dark:bg-[#2F3D36]'
                 }`}
               >
                 <span
-                  className={`block w-4.5 h-4.5 rounded-full bg-white shadow-xs transition-transform ${
-                    reminderEnabled ? 'translate-x-4.5 rtl:-translate-x-4.5' : 'translate-x-0'
+                  className={`block w-5 h-5 rounded-full bg-white shadow-xs transition-transform ${
+                    prayerAlerts ? 'translate-x-5 rtl:-translate-x-5' : 'translate-x-0'
                   }`}
                 />
               </button>
             </div>
-          </div>
-        </div>
-      </section>
+          </section>
+        );
+      })()}
 
-      {/* 6. Cache Surah Offline (IndexedDB) */}
-      <section className="rounded-3xl border border-[#DCE3DD] dark:border-[#24302A] bg-white dark:bg-[#131A17] p-5 sm:p-6 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <span className="w-9 h-9 rounded-xl bg-sky-50 text-sky-700 dark:bg-sky-950/60 dark:text-sky-300 flex items-center justify-center shrink-0">
-              <HardDrive className="w-4 h-4" />
-            </span>
-            <div>
-              <h2 className="text-base font-semibold text-[#17211C] dark:text-[#EEF2EE]">
-                Cache Surah Offline (IndexedDB)
-              </h2>
-              <p className="text-xs text-[#5E6E66] dark:text-[#8FA097]">
-                Unduh paket surah ke perangkat agar Tadarus, Tahfidz, dan Tafhim tetap lancar tanpa internet.
-              </p>
+      {/* 6. Cache Surah Offline (IndexedDB) & Juz Amma Download Manager */}
+      {(() => {
+        const juzAmmaCached = JUZ_AMMA_SURAHS.filter((n) => cachedSurahNums.has(n)).length;
+        const popularCached = POPULAR_SURAHS.filter((n) => cachedSurahNums.has(n)).length;
+        const allCached = ALL_SURAHS.filter((n) => cachedSurahNums.has(n)).length;
+        const oc =
+          language === 'en'
+            ? {
+                title: 'Offline Surah Packs (IndexedDB)',
+                desc: 'Download Juz Amma or surah packs so Tadarus, Tahfidz, and Tafhim work smoothly without internet.',
+                clear: 'Clear Cache',
+                cachedLabel: 'Cached Surahs',
+                tafsirLabel: 'Tafsir',
+                pagesLabel: 'Pages',
+                bundledLabel: 'Bundled',
+                juzAmmaBtn: "Juz 'Amma (78–114)",
+                popularBtn: 'Popular Surahs (10)',
+                allBtn: 'All 114 Surahs',
+                packJuzAmma: "Juz 'Amma",
+                packPopular: 'Popular Surahs',
+                packAll: "Full Qur'an",
+                downloading: 'Downloading',
+                readyBadge: 'Ready Offline',
+              }
+            : language === 'ar'
+              ? {
+                  title: 'حزم السور دون إنترنت (IndexedDB)',
+                  desc: 'حمّل جزء عم أو حزم السور ليعمل التدارس والحفظ والتفهيم بسلاسة دون اتصال بالإنترنت.',
+                  clear: 'مسح الذاكرة',
+                  cachedLabel: 'السور المحفوظة',
+                  tafsirLabel: 'التفسير',
+                  pagesLabel: 'الصفحات',
+                  bundledLabel: 'مدمج',
+                  juzAmmaBtn: 'جزء عم (٧٨–١١٤)',
+                  popularBtn: 'سور مختارة (١٠)',
+                  allBtn: 'كل السور (١١٤)',
+                  packJuzAmma: 'جزء عم',
+                  packPopular: 'سور مختارة',
+                  packAll: 'المصحف كاملاً',
+                  downloading: 'جارٍ التحميل',
+                  readyBadge: 'جاهز دون إنترنت',
+                }
+              : {
+                  title: 'Cache Surah Offline (IndexedDB)',
+                  desc: 'Unduh paket Juz Amma atau surah pilihan agar Tadarus, Tahfidz, dan Tafhim tetap lancar tanpa internet.',
+                  clear: 'Hapus Cache',
+                  cachedLabel: 'Surah di Cache',
+                  tafsirLabel: 'Tafsir',
+                  pagesLabel: 'Halaman',
+                  bundledLabel: 'Bawaan',
+                  juzAmmaBtn: "Juz 'Amma (78–114)",
+                  popularBtn: 'Surah Populer (10)',
+                  allBtn: 'Semua 114 Surah',
+                  packJuzAmma: "Juz 'Amma",
+                  packPopular: 'Surah Pilihan',
+                  packAll: "Al-Qur'an Lengkap",
+                  downloading: 'Mengunduh',
+                  readyBadge: 'Siap Offline',
+                };
+
+        const packs = [
+          {
+            id: 'juzamma',
+            label: oc.juzAmmaBtn,
+            packName: oc.packJuzAmma,
+            surahs: JUZ_AMMA_SURAHS,
+            cached: juzAmmaCached,
+            primary: true,
+          },
+          {
+            id: 'popular',
+            label: oc.popularBtn,
+            packName: oc.packPopular,
+            surahs: POPULAR_SURAHS,
+            cached: popularCached,
+            primary: false,
+          },
+          {
+            id: 'all',
+            label: oc.allBtn,
+            packName: oc.packAll,
+            surahs: ALL_SURAHS,
+            cached: allCached,
+            primary: false,
+          },
+        ];
+
+        return (
+          <section className="rounded-3xl border border-[#DCE3DD] dark:border-[#24302A] bg-white dark:bg-[#131A17] p-5 sm:p-6 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <span className="w-9 h-9 rounded-xl bg-sky-50 text-sky-700 dark:bg-sky-950/60 dark:text-sky-300 flex items-center justify-center shrink-0">
+                  <HardDrive className="w-4 h-4" />
+                </span>
+                <div>
+                  <h2 className="text-base font-semibold text-[#17211C] dark:text-[#EEF2EE]">{oc.title}</h2>
+                  <p className="text-xs text-[#5E6E66] dark:text-[#8FA097]">{oc.desc}</p>
+                </div>
+              </div>
+
+              <button
+                onClick={handleClearSurahCache}
+                disabled={downloadingPack}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#CFD8D1] dark:border-[#2C3A33] text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 disabled:opacity-50"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>{oc.clear}</span>
+              </button>
             </div>
-          </div>
 
-          <button
-            onClick={handleClearSurahCache}
-            disabled={downloadingPack}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#CFD8D1] dark:border-[#2C3A33] text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 disabled:opacity-50"
-          >
-            <Trash2 className="w-3.5 h-3.5" />
-            <span>Hapus Cache</span>
-          </button>
-        </div>
-
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-center">
-          <div className="rounded-2xl bg-[#F4F7F4] dark:bg-[#19221E] p-3">
-            <p className="text-[11px] text-[#5E6E66] dark:text-[#8FA097]">Surah di Cache</p>
-            <p className="font-mono text-lg font-semibold tabular-nums text-[#0F5132] dark:text-[#7BC49A]">
-              {cacheStats?.surahCount ?? 0}
-            </p>
-          </div>
-          <div className="rounded-2xl bg-[#F4F7F4] dark:bg-[#19221E] p-3">
-            <p className="text-[11px] text-[#5E6E66] dark:text-[#8FA097]">Tafsir</p>
-            <p className="font-mono text-lg font-semibold tabular-nums">{cacheStats?.tafsirCount ?? 0}</p>
-          </div>
-          <div className="rounded-2xl bg-[#F4F7F4] dark:bg-[#19221E] p-3">
-            <p className="text-[11px] text-[#5E6E66] dark:text-[#8FA097]">Halaman</p>
-            <p className="font-mono text-lg font-semibold tabular-nums">{cacheStats?.pageCount ?? 0}</p>
-          </div>
-          <div className="rounded-2xl bg-[#F4F7F4] dark:bg-[#19221E] p-3">
-            <p className="text-[11px] text-[#5E6E66] dark:text-[#8FA097]">Bawaan</p>
-            <p className="font-mono text-lg font-semibold tabular-nums">{cacheStats?.bundledCount ?? 0}</p>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap gap-2.5">
-          <button
-            disabled={downloadingPack}
-            onClick={() =>
-              handleDownloadPack(
-                "Juz 'Amma",
-                Array.from({ length: 37 }, (_, i) => 78 + i)
-              )
-            }
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0F5132] text-white text-xs font-semibold hover:bg-[#0B3E26] disabled:opacity-50"
-          >
-            {downloadingPack ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
-            <span>Unduh Juz &apos;Amma (78–114)</span>
-          </button>
-          <button
-            disabled={downloadingPack}
-            onClick={() =>
-              handleDownloadPack('Surah Pilihan', [1, 18, 32, 36, 55, 56, 67, 112, 113, 114])
-            }
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-[#0F5132] dark:border-[#4E9F72] text-[#0F5132] dark:text-[#8AD1A8] text-xs font-semibold hover:bg-[#0F5132]/8 disabled:opacity-50"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>Surah Populer (10)</span>
-          </button>
-          <button
-            disabled={downloadingPack}
-            onClick={() =>
-              handleDownloadPack(
-                'Al-Qur\'an Lengkap',
-                Array.from({ length: 114 }, (_, i) => i + 1)
-              )
-            }
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-[#CFD8D1] dark:border-[#2C3A33] text-xs font-semibold hover:bg-black/5 dark:hover:bg-white/5 disabled:opacity-50"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>Semua 114 Surah</span>
-          </button>
-        </div>
-
-        {packProgress && (
-          <div className="space-y-1.5 pt-1">
-            <div className="h-2 rounded-full bg-[#E9EEEA] dark:bg-[#1E2823] overflow-hidden">
-              <div
-                className="h-full bg-[#0F5132] dark:bg-[#4E9F72] transition-all"
-                style={{ width: `${Math.round((packProgress.done / Math.max(1, packProgress.total)) * 100)}%` }}
-              />
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-center">
+              <div className="rounded-2xl bg-[#F4F7F4] dark:bg-[#19221E] p-3">
+                <p className="text-[11px] text-[#5E6E66] dark:text-[#8FA097]">{oc.cachedLabel}</p>
+                <p className="font-mono text-lg font-semibold tabular-nums text-[#0F5132] dark:text-[#7BC49A]">
+                  {cacheStats?.surahCount ?? 0}
+                </p>
+              </div>
+              <div className="rounded-2xl bg-[#F4F7F4] dark:bg-[#19221E] p-3">
+                <p className="text-[11px] text-[#5E6E66] dark:text-[#8FA097]">{oc.tafsirLabel}</p>
+                <p className="font-mono text-lg font-semibold tabular-nums">{cacheStats?.tafsirCount ?? 0}</p>
+              </div>
+              <div className="rounded-2xl bg-[#F4F7F4] dark:bg-[#19221E] p-3">
+                <p className="text-[11px] text-[#5E6E66] dark:text-[#8FA097]">{oc.pagesLabel}</p>
+                <p className="font-mono text-lg font-semibold tabular-nums">{cacheStats?.pageCount ?? 0}</p>
+              </div>
+              <div className="rounded-2xl bg-[#F4F7F4] dark:bg-[#19221E] p-3">
+                <p className="text-[11px] text-[#5E6E66] dark:text-[#8FA097]">{oc.bundledLabel}</p>
+                <p className="font-mono text-lg font-semibold tabular-nums">{cacheStats?.bundledCount ?? 0}</p>
+              </div>
             </div>
-            <p className="text-[11px] text-[#5E6E66] dark:text-[#8FA097] tabular-nums">
-              Mengunduh {packProgress.done}/{packProgress.total} {packProgress.name ? `· ${packProgress.name}` : ''}
-            </p>
-          </div>
-        )}
-      </section>
+
+            {/* Per-pack download manager cards */}
+            <div className="grid sm:grid-cols-3 gap-3">
+              {packs.map((pack) => {
+                const total = pack.surahs.length;
+                const pct = Math.min(100, Math.round((pack.cached / total) * 100));
+                const done = pack.cached >= total;
+                return (
+                  <div
+                    key={pack.id}
+                    className="rounded-2xl border border-[#DCE3DD] dark:border-[#24302A] bg-[#FAFBF9] dark:bg-[#0F1512] p-3.5 space-y-2.5 flex flex-col justify-between"
+                  >
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="text-xs font-semibold text-[#17211C] dark:text-[#EEF2EE]">{pack.label}</p>
+                        <span
+                          className={`text-[10px] font-mono tabular-nums font-semibold ${
+                            done ? 'text-emerald-700 dark:text-emerald-300' : 'text-[#5E6E66] dark:text-[#8FA097]'
+                          }`}
+                        >
+                          {pack.cached}/{total}
+                        </span>
+                      </div>
+                      <div className="h-1.5 rounded-full bg-[#E5EBE6] dark:bg-[#1E2823] overflow-hidden">
+                        <div
+                          className={`h-full transition-all ${done ? 'bg-emerald-600' : 'bg-[#0F5132] dark:bg-[#4E9F72]'}`}
+                          style={{ width: `${pct}%` }}
+                        />
+                      </div>
+                    </div>
+                    <button
+                      disabled={downloadingPack}
+                      onClick={() => handleDownloadPack(pack.packName, pack.surahs)}
+                      className={`w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold transition-colors disabled:opacity-50 ${
+                        done
+                          ? 'bg-[#E8F1EC] dark:bg-[#173024] text-[#0F5132] dark:text-[#8AD1A8]'
+                          : pack.primary
+                            ? 'bg-[#0F5132] text-white hover:bg-[#0B3E26]'
+                            : 'border border-[#0F5132]/40 dark:border-[#4E9F72]/50 text-[#0F5132] dark:text-[#8AD1A8] hover:bg-[#0F5132]/8'
+                      }`}
+                    >
+                      {downloadingPack ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : done ? (
+                        <Check className="w-3.5 h-3.5" />
+                      ) : (
+                        <Download className="w-3.5 h-3.5" />
+                      )}
+                      <span>{done ? oc.readyBadge : pack.packName}</span>
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+
+            {packProgress && (
+              <div className="space-y-1.5 pt-1">
+                <div className="h-2 rounded-full bg-[#E9EEEA] dark:bg-[#1E2823] overflow-hidden">
+                  <div
+                    className="h-full bg-[#0F5132] dark:bg-[#4E9F72] transition-all"
+                    style={{ width: `${Math.round((packProgress.done / Math.max(1, packProgress.total)) * 100)}%` }}
+                  />
+                </div>
+                <p className="text-[11px] text-[#5E6E66] dark:text-[#8FA097] tabular-nums">
+                  {oc.downloading} {packProgress.done}/{packProgress.total}
+                  {packProgress.name ? ` · ${packProgress.name}` : ''}
+                </p>
+              </div>
+            )}
+
+            {/* Offline Qari MP3 Audio Cache (Juz 'Amma 78-114) */}
+            {(() => {
+              const aTotal = audioStats?.total ?? 564;
+              const aCached = audioStats?.cached ?? 0;
+              const aPct = Math.min(100, Math.round((aCached / Math.max(1, aTotal)) * 100));
+              const aDone = aCached >= aTotal && aTotal > 0;
+              const activeQariLabel = QARI_OPTIONS.find((q) => q.id === prefs.qari)?.name ?? prefs.qari;
+              const ac =
+                language === 'en'
+                  ? {
+                      title: "Offline Qari Audio — Juz 'Amma (78–114)",
+                      desc: `Cache MP3 recitations for ${activeQariLabel} in browser storage so Juz 'Amma plays offline.`,
+                      download: 'Download Audio',
+                      stop: 'Pause',
+                      clear: 'Clear Audio',
+                      ready: 'Ready Offline',
+                      ayahsUnit: 'ayahs',
+                    }
+                  : language === 'ar'
+                    ? {
+                        title: 'صوت القارئ دون إنترنت — جزء عم (٧٨–١١٤)',
+                        desc: `احفظ تلاوات ${activeQariLabel} بصيغة MP3 في المتصفح لتعمل دون اتصال.`,
+                        download: 'تحميل الصوت',
+                        stop: 'إيقاف مؤقت',
+                        clear: 'مسح الصوت',
+                        ready: 'جاهز دون إنترنت',
+                        ayahsUnit: 'آية',
+                      }
+                    : {
+                        title: "Audio Qari Offline — Juz 'Amma (78–114)",
+                        desc: `Simpan MP3 murottal ${activeQariLabel} ke cache browser agar dapat diputar tanpa internet.`,
+                        download: 'Unduh Audio',
+                        stop: 'Jeda',
+                        clear: 'Hapus Audio',
+                        ready: 'Siap Offline',
+                        ayahsUnit: 'ayat',
+                      };
+              return (
+                <div className="pt-4 border-t border-[#E3E9E4] dark:border-[#212C27] space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <span className="w-8 h-8 rounded-xl bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 flex items-center justify-center shrink-0">
+                        <Headphones className="w-4 h-4" />
+                      </span>
+                      <div className="min-w-0">
+                        <h3 className="text-sm font-semibold text-[#17211C] dark:text-[#EEF2EE]">{ac.title}</h3>
+                        <p className="text-[11px] text-[#5E6E66] dark:text-[#8FA097]">{ac.desc}</p>
+                      </div>
+                    </div>
+                    <span className="text-xs font-mono tabular-nums font-semibold text-[#0F5132] dark:text-[#7BC49A]">
+                      {aCached}/{aTotal} {ac.ayahsUnit}
+                    </span>
+                  </div>
+
+                  <div className="h-2 rounded-full bg-[#E5EBE6] dark:bg-[#1E2823] overflow-hidden">
+                    <div
+                      className={`h-full transition-all ${aDone ? 'bg-emerald-600' : 'bg-[#0F5132] dark:bg-[#4E9F72]'}`}
+                      style={{ width: `${aPct}%` }}
+                    />
+                  </div>
+
+                  {audioProgress && (
+                    <p className="text-[11px] text-[#5E6E66] dark:text-[#8FA097] tabular-nums">
+                      {oc.downloading} {audioProgress.done}/{audioProgress.total}
+                      {audioProgress.label ? ` · ${audioProgress.label}` : ''}
+                    </p>
+                  )}
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    {downloadingAudio ? (
+                      <button
+                        type="button"
+                        onClick={() => audioAbortRef.current?.abort()}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-amber-500 text-amber-800 dark:text-amber-300 text-xs font-semibold"
+                      >
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        <span>{ac.stop}</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={handleDownloadJuzAmmaAudio}
+                        className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold transition-colors ${
+                          aDone
+                            ? 'bg-[#E8F1EC] dark:bg-[#173024] text-[#0F5132] dark:text-[#8AD1A8]'
+                            : 'bg-[#0F5132] text-white hover:bg-[#0B3E26]'
+                        }`}
+                      >
+                        {aDone ? <Check className="w-3.5 h-3.5" /> : <Download className="w-3.5 h-3.5" />}
+                        <span>{aDone ? ac.ready : ac.download}</span>
+                      </button>
+                    )}
+
+                    {(audioStats?.allCachedCount ?? 0) > 0 && (
+                      <button
+                        type="button"
+                        onClick={handleClearAudioCache}
+                        disabled={downloadingAudio}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#CFD8D1] dark:border-[#2C3A33] text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 disabled:opacity-50"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>{ac.clear}</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
+          </section>
+        );
+      })()}
 
       {/* 7. Paket & Mesin Tahsin AI (Free vs Pro) */}
-      <section className="rounded-3xl border border-[#DCE3DD] dark:border-[#24302A] bg-white dark:bg-[#131A17] p-5 sm:p-6 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <span className="w-9 h-9 rounded-xl bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300 flex items-center justify-center shrink-0">
-              <Crown className="w-4 h-4" />
-            </span>
-            <div>
-              <h2 className="text-base font-semibold text-[#17211C] dark:text-[#EEF2EE]">
-                Paket &amp; Mesin Tahsin AI
-              </h2>
-              <p className="text-xs text-[#5E6E66] dark:text-[#8FA097]">
-                Status akun saat ini: <strong className="text-[#0F5132] dark:text-[#7BC49A]">{isPro ? 'Pro (Nabr Live Aktif)' : 'Gratis (Quran Lab Selamanya Gratis)'}</strong>
-              </p>
+      {(() => {
+        const pc =
+          language === 'en'
+            ? {
+                title: 'Plan & AI Tahsin Engine',
+                statusPrefix: 'Current account tier:',
+                proStatus: 'Pro (Nabr Live Active)',
+                freeStatus: 'Free (Quran Lab Free Forever)',
+                contactBtn: 'Contact for Pro',
+                freeCardTitle: 'Free — Forever',
+                freeCardDesc:
+                  'Quran Lab TajweedFormer (on-device) + post-take AI Tutor, full offline 114 surahs, and multi-tenant classrooms.',
+                proCardTitle: 'Pro — Nabr Live Streaming',
+                proCardDesc:
+                  'Real-time word-by-word evaluation via encrypted WebSocket. Activated server-side (cannot be altered in browser).',
+              }
+            : language === 'ar'
+              ? {
+                  title: 'الخطة ومحرك التحسين الذكي',
+                  statusPrefix: 'حالة الحساب الحالية:',
+                  proStatus: 'Pro (Nabr Live مفعل)',
+                  freeStatus: 'مجاني (Quran Lab مجاني دائماً)',
+                  contactBtn: 'تواصل لترقية Pro',
+                  freeCardTitle: 'مجاني — دائماً',
+                  freeCardDesc:
+                    'Quran Lab TajweedFormer على الجهاز + مدرس ذكي بعد التلاوة، جميع السور الـ ١١٤ دون إنترنت، والفصول المتعددة.',
+                  proCardTitle: 'Pro — بث Nabr المباشر',
+                  proCardDesc:
+                    'تقييم فوري كلمة بكلمة عبر اتصال WebSocket مشفر. يُفعل من الخادم فقط.',
+                }
+              : {
+                  title: 'Paket & Mesin Tahsin AI',
+                  statusPrefix: 'Status akun saat ini:',
+                  proStatus: 'Pro (Nabr Live Aktif)',
+                  freeStatus: 'Gratis (Quran Lab Selamanya Gratis)',
+                  contactBtn: 'Hubungi untuk Pro',
+                  freeCardTitle: 'Gratis — Selamanya',
+                  freeCardDesc:
+                    'Quran Lab TajweedFormer (on-device) + AI Tutor pasca-bacaan, seluruh 114 surah offline, dan kelas multi-tenant.',
+                  proCardTitle: 'Pro — Nabr Live Streaming',
+                  proCardDesc:
+                    'Penilaian realtime kata-demi-kata via WebSocket terenkripsi. Diaktifkan dari sisi server (tidak dapat diubah di browser).',
+                };
+        return (
+          <section className="rounded-3xl border border-[#DCE3DD] dark:border-[#24302A] bg-white dark:bg-[#131A17] p-5 sm:p-6 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <span className="w-9 h-9 rounded-xl bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300 flex items-center justify-center shrink-0">
+                  <Crown className="w-4 h-4" />
+                </span>
+                <div>
+                  <h2 className="text-base font-semibold text-[#17211C] dark:text-[#EEF2EE]">{pc.title}</h2>
+                  <p className="text-xs text-[#5E6E66] dark:text-[#8FA097]">
+                    {pc.statusPrefix}{' '}
+                    <strong className="text-[#0F5132] dark:text-[#7BC49A]">
+                      {isPro ? pc.proStatus : pc.freeStatus}
+                    </strong>
+                  </p>
+                </div>
+              </div>
+              {!isPro && (
+                <a
+                  href={`mailto:${SUPPORT_EMAIL}?subject=Aktivasi%20iqra%2B%20Pro%20(Nabr%20Live)`}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0F5132] text-white text-xs font-semibold hover:bg-[#0B3E26]"
+                >
+                  <Mail className="w-3.5 h-3.5" />
+                  <span>{pc.contactBtn}</span>
+                </a>
+              )}
             </div>
-          </div>
-          {!isPro && (
-            <a
-              href={`mailto:${SUPPORT_EMAIL}?subject=Aktivasi%20iqra%2B%20Pro%20(Nabr%20Live)`}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0F5132] text-white text-xs font-semibold hover:bg-[#0B3E26]"
-            >
-              <Mail className="w-3.5 h-3.5" />
-              <span>Hubungi untuk Pro</span>
-            </a>
-          )}
-        </div>
-        <div className="grid sm:grid-cols-2 gap-3 text-xs">
-          <div className="rounded-2xl bg-[#F4F7F4] dark:bg-[#19221E] p-4 space-y-1">
-            <p className="font-semibold text-[#17211C] dark:text-[#EEF2EE]">Gratis — Selamanya</p>
-            <p className="text-[#4F5E56] dark:text-[#9FB0A7]">
-              Quran Lab TajweedFormer (on-device) + AI Tutor pasca-bacaan, seluruh 114 surah offline, dan kelas multi-tenant.
-            </p>
-          </div>
-          <div className="rounded-2xl border border-[#DCE3DD] dark:border-[#24302A] p-4 space-y-1">
-            <p className="font-semibold text-[#17211C] dark:text-[#EEF2EE]">Pro — Nabr Live Streaming</p>
-            <p className="text-[#4F5E56] dark:text-[#9FB0A7]">
-              Penilaian realtime kata-demi-kata via WebSocket terenkripsi. Diaktifkan dari sisi server (tidak dapat diubah di browser).
-            </p>
-          </div>
-        </div>
-      </section>
+            <div className="grid sm:grid-cols-2 gap-3 text-xs">
+              <div className="rounded-2xl bg-[#F4F7F4] dark:bg-[#19221E] p-4 space-y-1">
+                <p className="font-semibold text-[#17211C] dark:text-[#EEF2EE]">{pc.freeCardTitle}</p>
+                <p className="text-[#4F5E56] dark:text-[#9FB0A7]">{pc.freeCardDesc}</p>
+              </div>
+              <div className="rounded-2xl border border-[#DCE3DD] dark:border-[#24302A] p-4 space-y-1">
+                <p className="font-semibold text-[#17211C] dark:text-[#EEF2EE]">{pc.proCardTitle}</p>
+                <p className="text-[#4F5E56] dark:text-[#9FB0A7]">{pc.proCardDesc}</p>
+              </div>
+            </div>
+          </section>
+        );
+      })()}
 
-      {/* 8. Aplikasi PWA, Cache & Tentang iqra+ */}
+      {/* 8. Backup & Pulihkan Data Pribadi (JSON) */}
+      {(() => {
+        const bc =
+          language === 'en'
+            ? {
+                title: 'Personal Data Backup (JSON)',
+                desc: 'Export bookmarks, journals, Tahfidz queue, Qadha logs, Umroh checklist, and reader preferences, or restore from a saved file.',
+                exportBtn: 'Export JSON',
+                importBtn: restoringBackup ? 'Restoring…' : 'Restore JSON',
+                summary: `${bookmarks.length} bookmarks · ${journals.length} journals · ${tahfidzItems.length} Tahfidz · ${Object.keys(qadhaLogs).length} Qadha`,
+              }
+            : language === 'ar'
+              ? {
+                  title: 'النسخ الاحتياطي والاستعادة (JSON)',
+                  desc: 'صدّر العلامات والتدوينات وقائمة التحفيظ وسجلات القضاء وقائمة العمرة وتفضيلات القراءة، أو استعدها من ملف محفوظ.',
+                  exportBtn: 'تصدير JSON',
+                  importBtn: restoringBackup ? 'جارٍ الاستعادة…' : 'استعادة JSON',
+                  summary: `${bookmarks.length} علامة · ${journals.length} تدوينة · ${tahfidzItems.length} حفظ · ${Object.keys(qadhaLogs).length} قضاء`,
+                }
+              : {
+                  title: 'Backup & Pulihkan Data Pribadi (JSON)',
+                  desc: 'Ekspor penanda ayat, jurnal, antrean Tahfidz, log Qadha, daftar Umroh, dan preferensi baca, atau pulihkan dari file JSON.',
+                  exportBtn: 'Ekspor JSON',
+                  importBtn: restoringBackup ? 'Memulihkan…' : 'Pulihkan JSON',
+                  summary: `${bookmarks.length} penanda · ${journals.length} jurnal · ${tahfidzItems.length} Tahfidz · ${Object.keys(qadhaLogs).length} Qadha`,
+                };
+        return (
+          <section className="rounded-3xl border border-[#DCE3DD] dark:border-[#24302A] bg-white dark:bg-[#131A17] p-5 sm:p-6 space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <span className="w-9 h-9 rounded-xl bg-teal-50 text-teal-700 dark:bg-teal-950/60 dark:text-teal-300 flex items-center justify-center shrink-0">
+                  <Database className="w-4 h-4" />
+                </span>
+                <div className="min-w-0">
+                  <h2 className="text-base font-semibold text-[#17211C] dark:text-[#EEF2EE]">{bc.title}</h2>
+                  <p className="text-xs text-[#5E6E66] dark:text-[#8FA097]">{bc.desc}</p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleExportBackup}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0F5132] text-white text-xs font-semibold hover:bg-[#0B3E26] transition-colors"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>{bc.exportBtn}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={restoringBackup}
+                  onClick={() => backupInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#CFD8D1] dark:border-[#2C3A33] text-xs font-semibold text-[#17211C] dark:text-[#EEF2EE] hover:bg-black/[0.04] dark:hover:bg-white/[0.04] disabled:opacity-50 transition-colors"
+                >
+                  {restoringBackup ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Upload className="w-3.5 h-3.5" />
+                  )}
+                  <span>{bc.importBtn}</span>
+                </button>
+                <input
+                  ref={backupInputRef}
+                  type="file"
+                  accept="application/json,.json"
+                  className="hidden"
+                  onChange={handleImportBackupFile}
+                />
+              </div>
+            </div>
+
+            <p className="text-[11px] font-mono text-[#5E6E66] dark:text-[#8FA097] tabular-nums">{bc.summary}</p>
+
+            {backupStatus && (
+              <div
+                className={`rounded-xl px-3.5 py-2.5 text-xs border ${
+                  backupStatus.ok
+                    ? 'bg-[#E8F1EC] dark:bg-[#173024] border-[#C6DDD0] dark:border-[#264A38] text-[#0F5132] dark:text-[#8AD1A8]'
+                    : 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-900/60 text-rose-700 dark:text-rose-300'
+                }`}
+              >
+                {backupStatus.text}
+              </div>
+            )}
+          </section>
+        );
+      })()}
+
+      {/* 9. Aplikasi PWA, Cache & Tentang iqra+ */}
       <section className="rounded-3xl border border-[#DCE3DD] dark:border-[#24302A] bg-white dark:bg-[#131A17] p-5 sm:p-6 divide-y divide-[#E6ECE7] dark:divide-[#1E2823]">
         <div className="pb-4 flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-3">

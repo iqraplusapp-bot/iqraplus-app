@@ -178,6 +178,8 @@ export interface BookmarkData {
   surahName: string;
   ayahNumber: number;
   label?: string;
+  folder?: string;
+  note?: string;
 }
 
 export interface JournalEntryData {
@@ -285,7 +287,17 @@ interface AppContextValue {
   saveUstadzThread: (thread: Omit<UstadzThreadItem, 'id' | 'createdAt'> & { createdAt?: string }) => Promise<void>;
   deleteUstadzThread: (id: string) => Promise<void>;
   bookmarks: BookmarkData[];
-  toggleBookmark: (surahNumber: number, surahName: string, ayahNumber: number) => Promise<void>;
+  toggleBookmark: (
+    surahNumber: number,
+    surahName: string,
+    ayahNumber: number,
+    opts?: { folder?: string; note?: string }
+  ) => Promise<void>;
+  updateBookmarkMeta: (
+    id: string,
+    meta: { folder?: string; note?: string; label?: string }
+  ) => Promise<void>;
+  deleteBookmark: (id: string) => Promise<void>;
   journals: JournalEntryData[];
   saveJournal: (entry: Omit<JournalEntryData, 'id'>, existingId?: string) => Promise<void>;
   deleteJournal: (id: string) => Promise<void>;
@@ -809,6 +821,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
               surahName: d.surahName,
               ayahNumber: d.ayahNumber,
               label: d.label,
+              folder: typeof d.folder === 'string' ? d.folder : undefined,
+              note: typeof d.note === 'string' ? d.note : undefined,
             });
           });
           setBookmarks(list);
@@ -1777,10 +1791,15 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
   };
 
-  const toggleBookmark = async (surahNumber: number, surahName: string, ayahNumber: number) => {
+  const toggleBookmark = async (
+    surahNumber: number,
+    surahName: string,
+    ayahNumber: number,
+    opts?: { folder?: string; note?: string }
+  ) => {
     const id = `bm_${surahNumber}_${ayahNumber}`;
     const exists = bookmarks.some((b) => b.id === id);
-    if (exists) {
+    if (exists && !opts) {
       setBookmarks((prev) => prev.filter((b) => b.id !== id));
       if (user?.emailVerified) {
         try {
@@ -1789,9 +1808,21 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           handleFirestoreError(err, OperationType.DELETE, `users/${user.uid}/bookmarks/${id}`);
         }
       }
-      showToast('Penanda ayat dihapus.');
+      showToast(language === 'en' ? 'Bookmark removed.' : language === 'ar' ? 'تم حذف العلامة.' : 'Penanda ayat dihapus.');
+    } else if (exists && opts) {
+      await updateBookmarkMeta(id, opts);
     } else {
-      const bm: BookmarkData = { id, surahNumber, surahName, ayahNumber, label: `${surahName} : ${ayahNumber}` };
+      const cleanFolder = opts?.folder?.trim().slice(0, 60) || undefined;
+      const cleanNote = opts?.note?.trim().slice(0, 500) || undefined;
+      const bm: BookmarkData = {
+        id,
+        surahNumber,
+        surahName,
+        ayahNumber,
+        label: `${surahName} : ${ayahNumber}`,
+        ...(cleanFolder ? { folder: cleanFolder } : {}),
+        ...(cleanNote ? { note: cleanNote } : {}),
+      };
       setBookmarks((prev) => [bm, ...prev]);
       if (user?.emailVerified) {
         try {
@@ -1801,14 +1832,76 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
             surahName: surahName.slice(0, 80),
             ayahNumber,
             label: bm.label,
+            ...(cleanFolder ? { folder: cleanFolder } : {}),
+            ...(cleanNote ? { note: cleanNote } : {}),
             createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
           });
         } catch (err) {
           handleFirestoreError(err, OperationType.CREATE, `users/${user.uid}/bookmarks/${id}`);
         }
       }
-      showToast(`Ayat QS. ${surahName}:${ayahNumber} ditandai.`);
+      showToast(
+        language === 'en'
+          ? `Bookmarked QS. ${surahName}:${ayahNumber}.`
+          : language === 'ar'
+            ? `تم حفظ علامة ${surahName}:${ayahNumber}.`
+            : `Ayat QS. ${surahName}:${ayahNumber} ditandai.`
+      );
     }
+  };
+
+  const updateBookmarkMeta = async (
+    id: string,
+    meta: { folder?: string; note?: string; label?: string }
+  ) => {
+    const cleanFolder = meta.folder !== undefined ? meta.folder.trim().slice(0, 60) : undefined;
+    const cleanNote = meta.note !== undefined ? meta.note.trim().slice(0, 500) : undefined;
+    const cleanLabel = meta.label !== undefined ? meta.label.trim().slice(0, 120) : undefined;
+
+    setBookmarks((prev) =>
+      prev.map((b) =>
+        b.id === id
+          ? {
+              ...b,
+              ...(cleanFolder !== undefined ? { folder: cleanFolder || undefined } : {}),
+              ...(cleanNote !== undefined ? { note: cleanNote || undefined } : {}),
+              ...(cleanLabel !== undefined ? { label: cleanLabel || `${b.surahName} : ${b.ayahNumber}` } : {}),
+            }
+          : b
+      )
+    );
+
+    if (user?.emailVerified) {
+      try {
+        const patch: Record<string, unknown> = { updatedAt: serverTimestamp() };
+        if (cleanFolder !== undefined) patch.folder = cleanFolder;
+        if (cleanNote !== undefined) patch.note = cleanNote;
+        if (cleanLabel !== undefined) patch.label = cleanLabel;
+        await updateDoc(doc(db, 'users', user.uid, 'bookmarks', id), patch);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `users/${user.uid}/bookmarks/${id}`);
+      }
+    }
+    showToast(
+      language === 'en'
+        ? 'Bookmark updated.'
+        : language === 'ar'
+          ? 'تم تحديث العلامة.'
+          : 'Penanda ayat diperbarui.'
+    );
+  };
+
+  const deleteBookmark = async (id: string) => {
+    setBookmarks((prev) => prev.filter((b) => b.id !== id));
+    if (user?.emailVerified) {
+      try {
+        await deleteDoc(doc(db, 'users', user.uid, 'bookmarks', id));
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `users/${user.uid}/bookmarks/${id}`);
+      }
+    }
+    showToast(language === 'en' ? 'Bookmark removed.' : language === 'ar' ? 'تم حذف العلامة.' : 'Penanda ayat dihapus.');
   };
 
   const saveJournal = async (entry: Omit<JournalEntryData, 'id'>, existingId?: string) => {
@@ -2396,6 +2489,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         deleteUstadzThread,
         bookmarks,
         toggleBookmark,
+        updateBookmarkMeta,
+        deleteBookmark,
         journals,
         saveJournal,
         deleteJournal,

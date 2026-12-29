@@ -135,13 +135,16 @@ service cloud.firestore {
 
     function isValidBookmark(data, userId) {
       return data.keys().hasAll(['ownerId', 'surahNumber', 'surahName', 'ayahNumber', 'createdAt'])
-        && data.keys().hasOnly(['ownerId', 'surahNumber', 'surahName', 'ayahNumber', 'label', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'surahNumber', 'surahName', 'ayahNumber', 'label', 'folder', 'note', 'createdAt', 'updatedAt'])
         && data.ownerId is string && data.ownerId == userId
         && data.surahNumber is int && data.surahNumber >= 1 && data.surahNumber <= 114
         && data.surahName is string && data.surahName.size() >= 1 && data.surahName.size() <= 80
         && data.ayahNumber is int && data.ayahNumber >= 1 && data.ayahNumber <= 286
         && (!('label' in data) || (data.label is string && data.label.size() <= 120))
-        && data.createdAt is timestamp;
+        && (!('folder' in data) || (data.folder is string && data.folder.size() <= 60))
+        && (!('note' in data) || (data.note is string && data.note.size() <= 500))
+        && data.createdAt is timestamp
+        && (!('updatedAt' in data) || data.updatedAt is timestamp);
     }
 
     function isValidJournalEntry(data, userId) {
@@ -503,14 +506,24 @@ service cloud.firestore {
         allow delete: if isOwner(userId) && isValidId(itemId);
       }
 
-      // Subcollection: Bookmarks
+      // Subcollection: Bookmarks (folders & personal notes)
       match /bookmarks/{bookmarkId} {
         allow get: if isOwner(userId) && isValidId(bookmarkId);
         allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
         allow create: if isVerified() && isValidId(bookmarkId) && isOwner(userId)
           && isValidBookmark(incoming(), userId)
           && hasParentUser(userId)
-          && incoming().createdAt == request.time;
+          && incoming().createdAt == request.time
+          && (!('updatedAt' in incoming()) || incoming().updatedAt == request.time);
+        allow update: if isVerified() && isValidId(bookmarkId) && isOwner(userId)
+          && isValidBookmark(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().surahNumber == existing().surahNumber
+          && incoming().surahName == existing().surahName
+          && incoming().ayahNumber == existing().ayahNumber
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['label', 'folder', 'note', 'updatedAt']);
         allow delete: if isOwner(userId) && isValidId(bookmarkId);
       }
 

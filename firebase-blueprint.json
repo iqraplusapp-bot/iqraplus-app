@@ -123,7 +123,7 @@
     },
     "Bookmark": {
       "title": "Bookmark",
-      "description": "Bookmarked ayah in Tafhim mushaf.",
+      "description": "Bookmarked ayah in Tafhim or Tadarus mushaf with optional folder and personal note.",
       "type": "object",
       "properties": {
         "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -131,7 +131,10 @@
         "surahName": { "type": "string", "minLength": 1, "maxLength": 80 },
         "ayahNumber": { "type": "integer" },
         "label": { "type": "string", "maxLength": 120 },
-        "createdAt": { "type": "string", "format": "date-time" }
+        "folder": { "type": "string", "maxLength": 60 },
+        "note": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["ownerId", "surahNumber", "surahName", "ayahNumber", "createdAt"]
     },
