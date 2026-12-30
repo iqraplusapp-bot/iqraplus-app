@@ -85,7 +85,8 @@ Platform PWA pembelajaran Al-Qur'an interaktif berbahasa Indonesia (mendukung Ba
         ├── firebaseAiTutor.ts      # Wrapper client ke POST /api/ai/tutor (OpenRouter Free)
         ├── tajweedFormer.ts        # Wrapper client @quran-lab/tajweedformer
         ├── tajweedEngine.ts        # Engine umpan balik terkalibrasi (post-take)
-        ├── nabrClient.ts           # Client browser WebSocket WAV 16 kHz untuk Nabr
+        ├── nabrClient.ts           # Client browser WebSocket WAV 16 kHz untuk Nabr (protokol v2)
+        ├── nabrTracker.ts          # Pemeta TILAWA_RESULT Nabr → id kata `surah:ayah:word`
         ├── quranApi.ts             # Integrasi data mushaf & tafsir
         ├── prayerTimes.ts          # Perhitungan jadwal sholat
         ├── tajwid.ts               # Utilitas tampilan hukum tajwid
@@ -149,11 +150,27 @@ npx tsx tests/tajweedEngine.test.ts
 # Uji klien OpenRouter Free & retriever Islamic RAG
 npx tsx tests/openrouterRag.test.ts
 
+# Uji pemeta hasil Nabr (TILAWA_RESULT → kata mushaf) & entitlement Pro
+npx tsx tests/nabrTracker.test.ts
+npx tsx tests/entitlement.test.ts
+
 # Validasi aturan keamanan Firestore
 npx eslint firestore.rules
 ```
 
 Untuk menguji klip sampel TajweedFormer tanpa mikrofon, buka URL HTTPS yang terdaftar dengan query `?quranlab-sample`.
+
+### Nabr Live Word Tracking (Pro)
+
+`src/lib/nabrTracker.ts` memetakan event `TILAWA_RESULT` Nabr v2 ke id kata stabil `surah:ayah:word` (1-based, sesuai edisi kata-per-kata Hafs):
+
+- `confirmed_words` / `skipped_words` bersifat inkremental (dikumpulkan, tidak pernah ditimpa).
+- `pending_words` adalah snapshot penuh → menggantikan daftar sebelumnya dan ditampilkan sebagai "sedang dibaca" (biru).
+- `substituted_words`, `tajweed_mistakes`, `letter_mistakes` menandai kata yang sudah dikonfirmasi sebagai salah (merah) beserta pesan koreksi dari Nabr; duplikat penilaian ulang di-dedupe.
+- `verse_index` / `word_index` menjadi kursor posisi; `exit_code` `8` menandai surah selesai.
+- Sesi memakai `tajweed_level: 1` (satu-satunya level yang melaporkan kesalahan tajwid & huruf) dan audio 16 kHz mono WAV 200 ms baru dikirim setelah `TILAWA_SESSION_STARTED`.
+
+Verifikasi manual dengan Surah Al-Fatihah: masuk sebagai akun Pro / admin testing, buka Tadarus → tab Tahsin, tekan tombol mikrofon, mulai sesi Nabr Live, lalu baca Al-Fatihah. Kata benar berwarna hijau, kata yang sedang dikenali biru dengan animasi halus, kata salah merah, kata terlewat oranye, dan tampilan mengikuti ayat aktif hanya saat ayat keluar dari area baca.
 
 ---
 

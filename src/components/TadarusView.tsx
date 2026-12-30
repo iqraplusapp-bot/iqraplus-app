@@ -46,7 +46,13 @@ import {
   toArabicDigits,
 } from '../lib/tajwid';
 import { WaqfBadges, WaqfLegendStrip } from './WaqfGlyph';
-import { countEngineFlags, getWordHighlightStatus, type MushafWordHighlight } from '../lib/wordHighlight';
+import {
+  buildQuranWordOrdinals,
+  countEngineFlags,
+  getWordHighlightStatus,
+  type MushafWordHighlight,
+} from '../lib/wordHighlight';
+import { parseNabrWordKey } from '../lib/nabrTracker';
 import { NabrTahsinPanel, type NabrWordHighlightState } from './NabrTahsinPanel';
 import { TajweedFormerPanel } from './TajweedFormerPanel';
 import {
@@ -249,11 +255,49 @@ function isArabicTokenMatch(targetNorm: string, spokenNorm: string): boolean {
 const HIGHLIGHT_CLASS: Record<MushafWordHighlight, string> = {
   none: 'hover:bg-black/[0.04] dark:hover:bg-white/[0.05]',
   pending:
-    'bg-[#D8EFE2] dark:bg-[#193B2B] text-[#0B3E26] dark:text-[#A5E8C2] ring-2 ring-[#0F5132] dark:ring-[#7BC49A] shadow-sm scale-[1.03]',
+    'bg-sky-100 dark:bg-sky-900/60 text-sky-950 dark:text-sky-50 ring-2 ring-sky-500 dark:ring-sky-400 shadow-sm',
   confirmed:
     'bg-emerald-100/85 dark:bg-emerald-900/45 text-emerald-950 dark:text-emerald-100',
+  incorrect:
+    'bg-rose-100 dark:bg-rose-900/50 text-rose-950 dark:text-rose-100 underline decoration-wavy decoration-rose-600 dark:decoration-rose-400 underline-offset-4',
+  skipped:
+    'bg-orange-100 dark:bg-orange-900/50 text-orange-950 dark:text-orange-100 underline decoration-dotted decoration-orange-600 dark:decoration-orange-400 underline-offset-4',
   review:
     'bg-amber-100 dark:bg-amber-900/55 text-amber-950 dark:text-amber-100 underline decoration-wavy decoration-amber-600 dark:decoration-amber-400 underline-offset-4',
+};
+
+const WordHighlightLegend: React.FC<{ language: AppLanguage; className?: string }> = ({
+  language,
+  className,
+}) => {
+  const label = (en: string, ar: string, id: string) =>
+    language === 'en' ? en : language === 'ar' ? ar : id;
+  return (
+    <div
+      className={`flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-[11px] ${className ?? ''}`}
+    >
+      <span className="inline-flex items-center gap-1.5">
+        <mark className="inline-block w-3 h-3 rounded-xs bg-emerald-100 dark:bg-emerald-900/60" />
+        <span>{label('Correct', 'صحيحة', 'Benar')}</span>
+      </span>
+      <span className="inline-flex items-center gap-1.5">
+        <mark className="inline-block w-3 h-3 rounded-xs bg-sky-100 dark:bg-sky-900/60 ring-1 ring-sky-500 dark:ring-sky-400" />
+        <span>{label('Reading now', 'تُقرأ الآن', 'Sedang dibaca')}</span>
+      </span>
+      <span className="inline-flex items-center gap-1.5">
+        <mark className="inline-block w-3 h-3 rounded-xs bg-rose-100 dark:bg-rose-900/60 underline decoration-wavy decoration-rose-600" />
+        <span>{label('Incorrect', 'خطأ', 'Salah')}</span>
+      </span>
+      <span className="inline-flex items-center gap-1.5">
+        <mark className="inline-block w-3 h-3 rounded-xs bg-orange-100 dark:bg-orange-900/60 underline decoration-dotted decoration-orange-600" />
+        <span>{label('Skipped', 'متروك', 'Terlewat')}</span>
+      </span>
+      <span className="inline-flex items-center gap-1.5">
+        <mark className="inline-block w-3 h-3 rounded-xs bg-amber-100 dark:bg-amber-900/60 underline decoration-wavy decoration-amber-600" />
+        <span>{label('Needs practice', 'تحتاج مراجعة', 'Perlu latihan')}</span>
+      </span>
+    </div>
+  );
 };
 
 const COPY: Record<
@@ -1433,23 +1477,74 @@ export const TadarusView: React.FC = () => {
     [language, openResumeDialog]
   );
 
-  const handleNabrStatuses = useCallback(
-    (state: NabrWordHighlightState | null) => {
-      setNabrState(state);
-      if (state) {
-        const targetKey =
-          state.pendingKeys[0] ?? state.confirmedKeys[state.confirmedKeys.length - 1] ?? null;
-        if (targetKey) scrollToWordKey(targetKey);
+  const handleNabrStatuses = useCallback((state: NabrWordHighlightState | null) => {
+    setNabrState(state);
+    if (!state) nabrPromptedKeyRef.current = '';
+  }, []);
+
+  // Scrolls only when the tracked word leaves the comfortable reading area (never per word).
+  const ensureAyahInView = useCallback(
+    (surahNum: number, ayahNum: number) => {
+      const prefix = `${surahNum}:${ayahNum}:`;
+      let target: HTMLElement | null = null;
+      for (const map of [wordElRefs.current, fsWordElRefs.current]) {
+        for (const key of Object.keys(map)) {
+          if (!key.startsWith(prefix)) continue;
+          const el = map[key];
+          if (el) {
+            target = el;
+            break;
+          }
+        }
+        if (target) break;
       }
+      if (!target) return;
+      const container = fullscreenPopup ? fullscreenScrollRef.current : null;
+      const rect = target.getBoundingClientRect();
+      const bounds = container
+        ? container.getBoundingClientRect()
+        : { top: 0, bottom: window.innerHeight };
+      const topMargin = 96;
+      const bottomMargin = 176;
+      if (rect.top >= bounds.top + topMargin && rect.bottom <= bounds.bottom - bottomMargin) return;
+      target.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
     },
-    [scrollToWordKey]
+    [fullscreenPopup]
   );
 
-  // Auto-open Resume + Khatam prompt for Pro Nabr Live when words are confirmed without substitutions
+  // Live Nabr follow: advance the reading window with the recitation and keep the active
+  // ayah on screen. Confirmed words stay highlighted across results and reconnects.
   useEffect(() => {
-    if (!nabrState || activeEngine !== 'nabr') return;
-    if (nabrState.confirmedKeys.length === 0 || nabrState.substitutedKeys.length > 0) return;
-    const key = `${nabrState.surahNumber}:${nabrState.ayahNumber}`;
+    if (!nabrState || activeEngine !== 'nabr' || !autoScrollFollow) return;
+    const parsed = nabrState.activeKey ? parseNabrWordKey(nabrState.activeKey) : null;
+    if (!parsed || parsed.chapter !== selectedSurah) return;
+
+    if (studioMode !== 'mushaf') {
+      const idx = ayahs.findIndex((a) => a.number === parsed.verse);
+      if (idx >= 0) {
+        const startIdx = Math.max(0, ayahs.findIndex((a) => a.number === selectedAyahNum));
+        const endIdx = studioMode === 'live' ? startIdx + 7 : startIdx + 1;
+        if (idx < startIdx || idx >= endIdx) setSelectedAyahNum(parsed.verse);
+      }
+    }
+    const raf = window.requestAnimationFrame(() => ensureAyahInView(parsed.chapter, parsed.verse));
+    return () => window.cancelAnimationFrame(raf);
+  }, [
+    activeEngine,
+    autoScrollFollow,
+    ayahs,
+    ensureAyahInView,
+    nabrState,
+    selectedAyahNum,
+    selectedSurah,
+    studioMode,
+  ]);
+
+  // Resume + Khatam prompt for Pro Nabr Live once the surah is actually finished (exit_code 8).
+  useEffect(() => {
+    if (!nabrState || activeEngine !== 'nabr' || !nabrState.surahFinished) return;
+    if (nabrState.confirmedKeys.size === 0) return;
+    const key = `${nabrState.sessionId}:${nabrState.surahNumber}:${nabrState.startAyah}`;
     if (nabrPromptedKeyRef.current === key) return;
 
     const timer = window.setTimeout(() => {
@@ -1457,11 +1552,13 @@ export const TadarusView: React.FC = () => {
       openResumeDialog({
         engineLabel: 'Nabr Live (Pro)',
         badgeText:
-          language === 'en' ? 'Words Confirmed' : language === 'ar' ? 'كلمات مؤكدة' : 'Terkonfirmasi',
-        tone: 'kuat',
-        wordsFollowedOverride: nabrState.confirmedKeys.length,
-        summary: `Nabr Live mengonfirmasi ${nabrState.confirmedKeys.length} kata pada bacaanmu tanpa penggantian kata.`,
-        canLogKhatam: true,
+          language === 'en' ? 'Surah Complete' : language === 'ar' ? 'اكتملت السورة' : 'Surah Selesai',
+        tone: nabrState.incorrectKeys.size > 0 || nabrState.skippedKeys.size > 0 ? 'perlu_latihan' : 'kuat',
+        wordsFollowedOverride: nabrState.confirmedKeys.size,
+        summary: `Nabr Live mengonfirmasi ${nabrState.confirmedKeys.size} kata pada bacaanmu${
+          nabrState.mistakes.length > 0 ? ` dengan ${nabrState.mistakes.length} catatan koreksi` : ''
+        }.`,
+        canLogKhatam: nabrState.incorrectKeys.size === 0 && nabrState.skippedKeys.size === 0,
       });
     }, 1400);
     return () => window.clearTimeout(timer);
@@ -2032,7 +2129,7 @@ export const TadarusView: React.FC = () => {
       isPro && nabrState ? 'nabr' : engineResult ? 'quranlab' : 'manual';
     const flagCount =
       activeSource === 'nabr' && nabrState
-        ? nabrState.substitutedKeys.length
+        ? nabrState.mistakes.length + nabrState.skippedKeys.size
         : Object.keys(geminiFocusMap).length || countEngineFlags(engineResult);
     const res = await submitRecitationForReview({
       classId: targetClassId,
@@ -2513,22 +2610,7 @@ export const TadarusView: React.FC = () => {
               </div>
 
               {/* Live Highlight Mark Legend (Shown When Reciting / Highlighted) */}
-              {highlightActive && (
-                <div className={`flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-[11px] ${mutedTextClass}`}>
-                  <span className="inline-flex items-center gap-1.5">
-                    <mark className="inline-block w-3 h-3 rounded-xs bg-emerald-100 dark:bg-emerald-900/60" />
-                    <span>{language === 'en' ? 'Read' : language === 'ar' ? 'مقروءة' : 'Terbaca'}</span>
-                  </span>
-                  <span className="inline-flex items-center gap-1.5">
-                    <mark className="inline-block w-3 h-3 rounded-xs bg-[#D8EFE2] dark:bg-[#193B2B] ring-1 ring-[#0F5132] dark:ring-[#7BC49A]" />
-                    <span>{language === 'en' ? 'Reading now' : language === 'ar' ? 'تُقرأ الآن' : 'Sedang dibaca'}</span>
-                  </span>
-                  <span className="inline-flex items-center gap-1.5">
-                    <mark className="inline-block w-3 h-3 rounded-xs bg-amber-100 dark:bg-amber-900/60 underline decoration-wavy decoration-amber-600" />
-                    <span>{language === 'en' ? 'Needs practice' : language === 'ar' ? 'تحتاج مراجعة' : 'Perlu latihan'}</span>
-                  </span>
-                </div>
-              )}
+              {highlightActive && <WordHighlightLegend language={language} className={mutedTextClass} />}
 
               {/* Framed Madinah Mushaf Sheet */}
               <article
@@ -2598,6 +2680,7 @@ export const TadarusView: React.FC = () => {
                           const sMeta = SURAHS.find((s) => s.number === a.surahNumber);
                           const cleanArabic = stripLeadingBismillah(a.arabic, a.surahNumber, a.number);
                           const words = cleanArabic.split(/\s+/).filter(Boolean);
+                          const wordOrdinals = buildQuranWordOrdinals(words);
                           const isFocusedAyah =
                             mushafFocusAyah?.surahNumber === a.surahNumber &&
                             mushafFocusAyah?.number === a.number;
@@ -2663,7 +2746,7 @@ export const TadarusView: React.FC = () => {
                                   const hl = getWordHighlightStatus({
                                     surahNumber: a.surahNumber,
                                     ayahNumber: a.number,
-                                    wordIndex: wIdx,
+                                    wordIndex: wordOrdinals[wIdx] ?? -1,
                                     engineResult,
                                     engineRef,
                                     nabrState,
@@ -2709,10 +2792,12 @@ export const TadarusView: React.FC = () => {
                                       >
                                         <mark
                                           className={`${
-                                            effectiveStatus === 'none' ? 'bg-transparent text-inherit ' : ''
+                                            effectiveStatus === 'none' && !hl.active ? 'bg-transparent text-inherit ' : ''
                                           }rounded-md px-0.5 transition-all duration-150 ${
                                             HIGHLIGHT_CLASS[effectiveStatus]
-                                          } ${tajwidRule && tajwidRule !== 'normal' ? `tajwid-${tajwidRule}` : ''}`}
+                                          } ${hl.active ? 'nabr-active-word' : ''} ${
+                                            tajwidRule && tajwidRule !== 'normal' ? `tajwid-${tajwidRule}` : ''
+                                          }`}
                                         >
                                           {cleanWord}
                                         </mark>
@@ -2949,22 +3034,7 @@ export const TadarusView: React.FC = () => {
             )}
 
             {/* Compact Live Highlight Mark Legend */}
-            {highlightActive && (
-              <div className={`flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-[11px] ${mutedTextClass}`}>
-                <span className="inline-flex items-center gap-1.5">
-                  <mark className="inline-block w-3 h-3 rounded-xs bg-emerald-100 dark:bg-emerald-900/60" />
-                  <span>{language === 'en' ? 'Read' : language === 'ar' ? 'مقروءة' : 'Terbaca'}</span>
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                  <mark className="inline-block w-3 h-3 rounded-xs bg-[#D8EFE2] dark:bg-[#193B2B] ring-1 ring-[#0F5132] dark:ring-[#7BC49A]" />
-                  <span>{language === 'en' ? 'Reading now' : language === 'ar' ? 'تُقرأ الآن' : 'Sedang dibaca'}</span>
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                  <mark className="inline-block w-3 h-3 rounded-xs bg-amber-100 dark:bg-amber-900/60 underline decoration-wavy decoration-amber-600" />
-                  <span>{language === 'en' ? 'Needs practice' : language === 'ar' ? 'تحتاج مراجعة' : 'Perlu latihan'}</span>
-                </span>
-              </div>
-            )}
+            {highlightActive && <WordHighlightLegend language={language} className={mutedTextClass} />}
 
             {/* Open, Serene Interactive Arabic Reading Stage with <mark> Auto-Follow Highlights */}
             <div
@@ -2987,6 +3057,7 @@ export const TadarusView: React.FC = () => {
               {visibleAyahs.map((ayah) => {
                 const wbwWords = showWbw ? wbwMap[ayah.number] : undefined;
                 const words = ayah.arabic.split(/\s+/).filter(Boolean);
+                const wordOrdinals = buildQuranWordOrdinals(words);
                 const isActivePlaying = playingQari && ayah.number === selectedAyahNum;
                 return (
                   <React.Fragment key={ayah.number}>
@@ -3018,7 +3089,7 @@ export const TadarusView: React.FC = () => {
                       const hl = getWordHighlightStatus({
                         surahNumber: selectedSurah,
                         ayahNumber: ayah.number,
-                        wordIndex: wIdx,
+                        wordIndex: wordOrdinals[wIdx] ?? -1,
                         engineResult,
                         engineRef,
                         nabrState,
@@ -3064,10 +3135,12 @@ export const TadarusView: React.FC = () => {
                           >
                             <mark
                               className={`${
-                                effectiveStatus === 'none' ? 'bg-transparent text-inherit ' : ''
+                                effectiveStatus === 'none' && !hl.active ? 'bg-transparent text-inherit ' : ''
                               }rounded-lg px-1.5 py-0.5 transition-all duration-200 inline-block ${
                                 HIGHLIGHT_CLASS[effectiveStatus]
-                              } ${tajwidRule && tajwidRule !== 'normal' ? `tajwid-${tajwidRule}` : ''}`}
+                              } ${hl.active ? 'nabr-active-word' : ''} ${
+                                tajwidRule && tajwidRule !== 'normal' ? `tajwid-${tajwidRule}` : ''
+                              }`}
                             >
                               {cleanWord}
                             </mark>
@@ -3459,20 +3532,18 @@ export const TadarusView: React.FC = () => {
           />
         ) : (
           <>
-            {/* Expandable Engine Panel Sheet for Pro Nabr Live or TajweedFormer */}
-            {classicSheetOpen && (
+            {/* Engine sheet. For Nabr Live the panel stays mounted while hidden so the
+                microphone session and live word tracking keep running while the reader
+                follows the mushaf. */}
+            {activeEngine === 'nabr' ? (
               <div
                 className={`fixed left-1/2 -translate-x-1/2 w-[min(94vw,40rem)] max-h-[62vh] overflow-y-auto rounded-3xl border border-[#DCE3DD] dark:border-[#24302A] bg-white/97 dark:bg-[#131A17]/97 backdrop-blur-md shadow-2xl ${
-                  fullscreenPopup ? 'bottom-24 z-[58]' : 'bottom-40 lg:bottom-24 z-40'
-                }`}
+                  classicSheetOpen ? '' : 'hidden'
+                } ${fullscreenPopup ? 'bottom-24 z-[58]' : 'bottom-40 lg:bottom-24 z-40'}`}
               >
                 <div className="px-5 py-3 border-b border-[#E6ECE7] dark:border-[#212C27] flex items-center justify-between sticky top-0 bg-white/95 dark:bg-[#131A17]/95 backdrop-blur-sm">
                   <span className="text-xs font-semibold flex items-center gap-1.5">
-                    {activeEngine === 'nabr' ? (
-                      <Crown className="w-3.5 h-3.5 text-amber-500" />
-                    ) : (
-                      <Sparkles className="w-3.5 h-3.5 text-[#0F5132] dark:text-[#7BC49A]" />
-                    )}
+                    <Crown className="w-3.5 h-3.5 text-amber-500" />
                     <span>{activeEngineLabel}</span>
                   </span>
                   <button
@@ -3487,24 +3558,46 @@ export const TadarusView: React.FC = () => {
                   </button>
                 </div>
                 <div className="p-4">
-                  {activeEngine === 'nabr' ? (
-                    <NabrTahsinPanel
-                      surahNumber={activeDockSurahNum}
-                      ayahNumber={activeDockAyahNum}
-                      contextLabel="Tadarus"
-                      onWordStatuses={handleNabrStatuses}
-                    />
-                  ) : (
-                    <TajweedFormerPanel
-                      surahNumber={activeDockSurahNum}
-                      ayahNumber={activeDockAyahNum}
-                      contextLabel="Tadarus"
-                      onEngineResult={handleEngineResult}
-                    />
-                  )}
+                  <NabrTahsinPanel
+                    surahNumber={activeDockSurahNum}
+                    ayahNumber={activeDockAyahNum}
+                    contextLabel="Tadarus"
+                    onWordStatuses={handleNabrStatuses}
+                  />
                 </div>
               </div>
-            )}
+            ) : classicSheetOpen ? (
+              <div
+                className={`fixed left-1/2 -translate-x-1/2 w-[min(94vw,40rem)] max-h-[62vh] overflow-y-auto rounded-3xl border border-[#DCE3DD] dark:border-[#24302A] bg-white/97 dark:bg-[#131A17]/97 backdrop-blur-md shadow-2xl ${
+                  fullscreenPopup ? 'bottom-24 z-[58]' : 'bottom-40 lg:bottom-24 z-40'
+                }`}
+              >
+                <div className="px-5 py-3 border-b border-[#E6ECE7] dark:border-[#212C27] flex items-center justify-between sticky top-0 bg-white/95 dark:bg-[#131A17]/95 backdrop-blur-sm">
+                  <span className="text-xs font-semibold flex items-center gap-1.5">
+                    <Sparkles className="w-3.5 h-3.5 text-[#0F5132] dark:text-[#7BC49A]" />
+                    <span>{activeEngineLabel}</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setClassicSheetOpen(false);
+                      setFullscreenPopup(null);
+                    }}
+                    className="text-[11px] font-semibold px-2 py-1 rounded-lg hover:bg-black/5 dark:hover:bg-white/5"
+                  >
+                    {c.hide}
+                  </button>
+                </div>
+                <div className="p-4">
+                  <TajweedFormerPanel
+                    surahNumber={activeDockSurahNum}
+                    ayahNumber={activeDockAyahNum}
+                    contextLabel="Tadarus"
+                    onEngineResult={handleEngineResult}
+                  />
+                </div>
+              </div>
+            ) : null}
 
             {/* Floating Bottom Mic Bar for Nabr Live (Pro) / TajweedFormer */}
             <div
@@ -4575,6 +4668,7 @@ export const TadarusView: React.FC = () => {
                         const showBismillah = isNewSurahStart && a.surahNumber !== 1 && a.surahNumber !== 9;
                         const cleanArabic = stripLeadingBismillah(a.arabic, a.surahNumber, a.number);
                         const words = cleanArabic.split(/\s+/).filter(Boolean);
+                        const wordOrdinals = buildQuranWordOrdinals(words);
                         return (
                           <React.Fragment key={`fs-${a.surahNumber}-${a.number}`}>
                             {startsSurah && isNewSurahStart && (
@@ -4615,7 +4709,7 @@ export const TadarusView: React.FC = () => {
                                 const hl = getWordHighlightStatus({
                                   surahNumber: a.surahNumber,
                                   ayahNumber: a.number,
-                                  wordIndex: wIdx,
+                                  wordIndex: wordOrdinals[wIdx] ?? -1,
                                   engineResult,
                                   engineRef,
                                   nabrState,
@@ -4645,10 +4739,10 @@ export const TadarusView: React.FC = () => {
                                     >
                                       <mark
                                         className={`${
-                                          eff === 'none' ? 'bg-transparent text-inherit ' : ''
+                                          eff === 'none' && !hl.active ? 'bg-transparent text-inherit ' : ''
                                         }rounded-md px-0.5 transition-all duration-150 ${HIGHLIGHT_CLASS[eff]} ${
-                                          tajwidRule && tajwidRule !== 'normal' ? `tajwid-${tajwidRule}` : ''
-                                        }`}
+                                          hl.active ? 'nabr-active-word' : ''
+                                        } ${tajwidRule && tajwidRule !== 'normal' ? `tajwid-${tajwidRule}` : ''}`}
                                       >
                                         {cleanWord}
                                       </mark>
@@ -4704,6 +4798,7 @@ export const TadarusView: React.FC = () => {
                   : (currentAyah?.arabic ?? '');
                 const targetMeta = SURAHS.find((s) => s.number === targetSurahNum) ?? surahMeta;
                 const targetWords = targetArabic.split(/\s+/).filter(Boolean);
+                const targetWordOrdinals = buildQuranWordOrdinals(targetWords);
                 const matchingFullAyah =
                   !isMushafMode || selectedSurah === targetSurahNum
                     ? ayahs.find((x) => x.number === targetAyahNum)
@@ -4751,7 +4846,7 @@ export const TadarusView: React.FC = () => {
                         const hl = getWordHighlightStatus({
                           surahNumber: targetSurahNum,
                           ayahNumber: targetAyahNum,
-                          wordIndex: wIdx,
+                          wordIndex: targetWordOrdinals[wIdx] ?? -1,
                           engineResult,
                           engineRef,
                           nabrState,
@@ -4778,10 +4873,10 @@ export const TadarusView: React.FC = () => {
                             >
                               <mark
                                 className={`${
-                                  eff === 'none' ? 'bg-transparent text-inherit ' : ''
+                                  eff === 'none' && !hl.active ? 'bg-transparent text-inherit ' : ''
                                 }rounded-xl px-2 py-0.5 inline-block transition-all duration-150 ${HIGHLIGHT_CLASS[eff]} ${
-                                  tajwidRule && tajwidRule !== 'normal' ? `tajwid-${tajwidRule}` : ''
-                                }`}
+                                  hl.active ? 'nabr-active-word' : ''
+                                } ${tajwidRule && tajwidRule !== 'normal' ? `tajwid-${tajwidRule}` : ''}`}
                               >
                                 {cleanWord}
                               </mark>

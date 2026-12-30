@@ -68,6 +68,7 @@ export function attachNabrProxy(server: http.Server): void {
     let upstream: WebSocket | null = null;
     let connectTimer: ReturnType<typeof setTimeout> | null = null;
     let verified = false;
+    let sessionStarted = false;
     let closed = false;
 
     const sendJson = (payload: Record<string, unknown>) => {
@@ -87,15 +88,21 @@ export function attachNabrProxy(server: http.Server): void {
       }
     };
 
+    const closeUpstream = () => {
+      sessionStarted = false;
+      const current = upstream;
+      upstream = null;
+      if (!current) return;
+      current.removeAllListeners();
+      if (current.readyState === WebSocket.OPEN) current.close();
+      else if (current.readyState === WebSocket.CONNECTING) current.terminate();
+    };
+
     const cleanup = () => {
       if (closed) return;
       closed = true;
       clearConnectTimer();
-      if (upstream) {
-        if (upstream.readyState === WebSocket.OPEN) upstream.close();
-        else if (upstream.readyState === WebSocket.CONNECTING) upstream.terminate();
-      }
-      upstream = null;
+      closeUpstream();
     };
 
     clientWs.on('close', cleanup);
@@ -103,8 +110,9 @@ export function attachNabrProxy(server: http.Server): void {
 
     clientWs.on('message', async (raw, isBinary) => {
       if (isBinary) {
-        // Binary frames from client are raw 16kHz mono s16le WAV audio chunks
-        if (!verified || !upstream || upstream.readyState !== WebSocket.OPEN) return;
+        // Binary frames from client are raw 16kHz mono s16le WAV audio chunks.
+        // Nabr drops audio sent before TILAWA_SESSION_STARTED, so hold frames until the session is live.
+        if (!verified || !sessionStarted || !upstream || upstream.readyState !== WebSocket.OPEN) return;
         const buf = Buffer.isBuffer(raw) ? raw : Buffer.from(raw as ArrayBuffer);
         upstream.send(
           msgpackEncode({
@@ -170,10 +178,15 @@ export function attachNabrProxy(server: http.Server): void {
         const hafzLevel = Math.max(1, Math.min(3, Number(msg.hafz_level) || 1));
         const tajweedLevel = Math.max(1, Math.min(5, Number(msg.tajweed_level) || 1));
 
-        upstream = new WebSocket(upstreamUrl, { maxPayload: 26 * 1024 * 1024 });
+        // A previous upstream (if START arrives twice on one socket) must not keep emitting events.
+        clearConnectTimer();
+        closeUpstream();
+
+        const nextUpstream = new WebSocket(upstreamUrl, { maxPayload: 26 * 1024 * 1024 });
+        upstream = nextUpstream;
 
         connectTimer = setTimeout(() => {
-          if (closed || !verified) return;
+          if (closed || upstream !== nextUpstream) return;
           sendError(
             'upstream_timeout',
             'Sesi Nabr tidak merespons dalam batas waktu. Periksa koneksi lalu coba lagi.'
@@ -181,7 +194,8 @@ export function attachNabrProxy(server: http.Server): void {
           clientWs.close();
         }, UPSTREAM_CONNECT_TIMEOUT_MS);
 
-        upstream.on('error', (err) => {
+        nextUpstream.on('error', (err) => {
+          if (upstream !== nextUpstream) return;
           clearConnectTimer();
           if (closed) return;
           const info = classifyUpstreamError(err);
@@ -189,26 +203,38 @@ export function attachNabrProxy(server: http.Server): void {
           clientWs.close();
         });
 
-        upstream.on('close', () => {
+        nextUpstream.on('close', () => {
+          if (upstream !== nextUpstream) return;
           clearConnectTimer();
+          sessionStarted = false;
+          upstream = null;
           if (!closed) {
             sendJson({ event: 'TILAWA_SESSION_ENDED' });
             clientWs.close();
           }
         });
 
-        upstream.on('message', (upRaw) => {
+        nextUpstream.on('message', (upRaw) => {
           if (typeof upRaw === 'string') return;
+          if (upstream !== nextUpstream) return;
           try {
             const buf = Buffer.isBuffer(upRaw) ? upRaw : Buffer.from(upRaw as ArrayBuffer);
             const decoded = msgpackDecode(
               new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength)
             ) as Record<string, unknown>;
+            if (decoded.event === 'TILAWA_SESSION_STARTED' && decoded.exit_code === 6) {
+              sessionStarted = true;
+              clearConnectTimer();
+            } else if (decoded.event === 'TILAWA_SESSION_STARTED') {
+              sessionStarted = false;
+            } else if (decoded.event === 'TILAWA_SESSION_ENDED') {
+              sessionStarted = false;
+            }
             sendJson(decoded);
             if (decoded.event === 'QRC_CLIENT_CONNECTED') {
               clearConnectTimer();
-              if (upstream && upstream.readyState === WebSocket.OPEN) {
-                upstream.send(
+              if (nextUpstream.readyState === WebSocket.OPEN) {
+                nextUpstream.send(
                   msgpackEncode({
                     method: 'START_TILAWA_SESSION',
                     chapter_index: chapterIndex,
@@ -232,6 +258,7 @@ export function attachNabrProxy(server: http.Server): void {
       if (method === 'KEEP_ALIVE') {
         upstream.send(msgpackEncode({ method: 'KEEP_ALIVE', sent_at: Date.now() }));
       } else if (method === 'RESET_TILAWA_SESSION') {
+        sessionStarted = false;
         upstream.send(msgpackEncode({ method: 'RESET_TILAWA_SESSION' }));
       }
     });
