@@ -34,6 +34,7 @@ import {
   testFirestoreConnection,
 } from '../lib/firebase';
 import { CITIES, fetchPrayerTimes, type CityPreset, type PrayerSchedule } from '../lib/prayerTimes';
+import { fetchEntitlement, type ProAccessSource, type ServerEntitlement } from '../lib/entitlement';
 import type { AppLanguage } from '../lib/i18n';
 
 export type AppView =
@@ -267,6 +268,10 @@ interface AppContextValue {
   lastReadAyah: number;
   subscriptionTier: 'free' | 'pro';
   isPro: boolean;
+  /** Server-verified admin_pro_access entitlement (admins only, never stored client-side). */
+  adminProAccess: boolean;
+  proAccessSource: ProAccessSource | null;
+  refreshEntitlement: () => Promise<void>;
   addXp: (amount: number) => Promise<void>;
   loseHeart: () => void;
   refillHearts: () => void;
@@ -412,6 +417,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const [lastReadSurah, setLastReadSurah] = useState<number>(() => Number(localCache.lastReadSurah ?? 1));
   const [lastReadAyah, setLastReadAyah] = useState<number>(() => Number(localCache.lastReadAyah ?? 1));
   const [subscriptionTier, setSubscriptionTier] = useState<'free' | 'pro'>('free');
+  const [entitlement, setEntitlement] = useState<ServerEntitlement | null>(null);
 
   const [talimProgress, setTalimProgress] = useState<Record<string, TalimProgressItem>>(
     () => (localCache.talimProgress as Record<string, TalimProgressItem>) ?? {}
@@ -670,6 +676,30 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
   // Real-time Firestore listeners (strictly gated on authReady && uid)
   const uid = user?.uid;
+
+  const refreshEntitlement = useCallback(async () => {
+    const current = auth.currentUser;
+    if (!current) {
+      setEntitlement(null);
+      return;
+    }
+    try {
+      const token = await current.getIdToken();
+      setEntitlement(await fetchEntitlement(token));
+    } catch {
+      // Keep the last known entitlement when the server cannot be reached.
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!authReady) return;
+    if (!uid) {
+      setEntitlement(null);
+      return;
+    }
+    void refreshEntitlement();
+  }, [authReady, uid, refreshEntitlement]);
+
   useEffect(() => {
     if (!authReady || !uid) return;
 
@@ -2467,7 +2497,10 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         lastReadSurah,
         lastReadAyah,
         subscriptionTier,
-        isPro: subscriptionTier === 'pro',
+        isPro: entitlement ? entitlement.proAccess : subscriptionTier === 'pro',
+        adminProAccess: entitlement?.adminProAccess === true,
+        proAccessSource: entitlement?.proAccessSource ?? null,
+        refreshEntitlement,
         addXp,
         loseHeart,
         refillHearts,

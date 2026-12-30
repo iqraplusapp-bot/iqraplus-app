@@ -1,12 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AlertCircle, CheckCircle2, Crown, Loader2, Mic, Square } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Crown, Loader2, Mic, ShieldCheck, Square } from 'lucide-react';
 import { useApp } from '../contexts/AppContext';
 import {
   checkNabrConfigured,
+  NabrClientError,
   NabrLiveSession,
   type NabrResultEvent,
   type NabrSubstitution,
 } from '../lib/nabrClient';
+import { fetchAdminNabrDiagnostics, type AdminNabrDiagnostics } from '../lib/entitlement';
 
 export interface NabrWordHighlightState {
   surahNumber: number;
@@ -30,6 +32,7 @@ const COPY = {
     start: 'Mulai Nabr Live',
     stop: 'Berhenti',
     connecting: 'Menghubungkan…',
+    reconnecting: 'Menyambung ulang…',
     listening: 'Aktif mendengarkan…',
     notConfigured:
       'Mesin Nabr (Pro) belum dikonfigurasi pada server. Tambahkan secret NABR_API_KEY di panel Settings > Secrets.',
@@ -45,6 +48,7 @@ const COPY = {
     start: 'Start Nabr Live',
     stop: 'Stop',
     connecting: 'Connecting…',
+    reconnecting: 'Reconnecting…',
     listening: 'Listening live…',
     notConfigured:
       'Nabr Pro engine is not configured on the server yet. Add NABR_API_KEY in Settings > Secrets.',
@@ -60,6 +64,7 @@ const COPY = {
     start: 'ابدأ Nabr مباشر',
     stop: 'إيقاف',
     connecting: 'جارٍ الاتصال…',
+    reconnecting: 'جارٍ إعادة الاتصال…',
     listening: 'يستمع الآن…',
     notConfigured: 'لم يُضبط مفتاح Nabr على الخادم بعد. أضف NABR_API_KEY في الإعدادات.',
     signInRequired: 'سجّل الدخول بحساب iqra+ Pro لبدء جلسة Nabr.',
@@ -70,21 +75,40 @@ const COPY = {
   },
 } as const;
 
+function DiagnosticRow({ label, value, tone }: { label: string; value: string; tone: 'ok' | 'warn' | 'err' }) {
+  const toneClass =
+    tone === 'ok'
+      ? 'text-emerald-700 dark:text-emerald-300'
+      : tone === 'warn'
+        ? 'text-amber-700 dark:text-amber-300'
+        : 'text-rose-700 dark:text-rose-300';
+  return (
+    <div className="flex items-center justify-between gap-3">
+      <span className="text-[#4F5E56] dark:text-[#9FB0A7]">{label}</span>
+      <span className={`font-semibold ${toneClass}`}>{value}</span>
+    </div>
+  );
+}
+
 export const NabrTahsinPanel: React.FC<NabrTahsinPanelProps> = ({
   surahNumber,
   ayahNumber,
   contextLabel,
   onWordStatuses,
 }) => {
-  const { user, language } = useApp();
+  const { user, language, adminProAccess } = useApp();
   const c = COPY[language] ?? COPY.id;
 
   const [configured, setConfigured] = useState<boolean | null>(null);
-  const [status, setStatus] = useState<'idle' | 'connecting' | 'listening'>('idle');
+  const [status, setStatus] = useState<'idle' | 'connecting' | 'listening' | 'reconnecting'>('idle');
   const [confirmedKeys, setConfirmedKeys] = useState<string[]>([]);
   const [pendingKeys, setPendingKeys] = useState<string[]>([]);
   const [substitutions, setSubstitutions] = useState<NabrSubstitution[]>([]);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [connectionState, setConnectionState] = useState<'connected' | 'disconnected'>('disconnected');
+  const [micState, setMicState] = useState<'unknown' | 'ready' | 'permission_required' | 'error'>('unknown');
+  const [feedbackState, setFeedbackState] = useState<'waiting' | 'receiving' | 'error'>('waiting');
+  const [diagnostics, setDiagnostics] = useState<AdminNabrDiagnostics | null>(null);
 
   const sessionRef = useRef<NabrLiveSession | null>(null);
   const confirmedRef = useRef<string[]>([]);
@@ -102,6 +126,24 @@ export const NabrTahsinPanel: React.FC<NabrTahsinPanelProps> = ({
     };
   }, []);
 
+  useEffect(() => {
+    if (!adminProAccess || !user) {
+      setDiagnostics(null);
+      return;
+    }
+    let active = true;
+    user
+      .getIdToken()
+      .then((token) => fetchAdminNabrDiagnostics(token))
+      .then((result) => {
+        if (active) setDiagnostics(result);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [adminProAccess, user]);
+
   const handleStart = async () => {
     if (!user) {
       setErrorMsg(c.signInRequired);
@@ -113,6 +155,8 @@ export const NabrTahsinPanel: React.FC<NabrTahsinPanelProps> = ({
     setSubstitutions([]);
     confirmedRef.current = [];
     substitutedKeysRef.current = [];
+    setFeedbackState('waiting');
+    setMicState('unknown');
     onWordStatuses?.(null);
     setStatus('connecting');
 
@@ -123,9 +167,18 @@ export const NabrTahsinPanel: React.FC<NabrTahsinPanelProps> = ({
 
       await session.start({
         idToken,
+        getIdToken: () => user.getIdToken(true),
         surahNumber,
         ayahNumber,
         lang: language,
+        onStatus: (next) => {
+          if (next === 'connected') setConnectionState('connected');
+          if (next === 'reconnecting') {
+            setConnectionState('disconnected');
+            setStatus('reconnecting');
+          }
+          if (next === 'disconnected') setConnectionState('disconnected');
+        },
         onEvent: (ev) => {
           if (ev.event === 'TILAWA_SESSION_STARTED') {
             setStatus('listening');
@@ -133,6 +186,7 @@ export const NabrTahsinPanel: React.FC<NabrTahsinPanelProps> = ({
           }
           if (ev.event === 'TILAWA_RESULT') {
             const res = ev as NabrResultEvent;
+            setFeedbackState('receiving');
             const freshConfirmed = (res.confirmed_words ?? res.correct_words ?? []).map(
               (w) => `${w.verse}:${w.word}`
             );
@@ -161,16 +215,26 @@ export const NabrTahsinPanel: React.FC<NabrTahsinPanelProps> = ({
             setStatus('idle');
           }
         },
-        onError: (msg) => {
+        onError: (msg, code) => {
           setErrorMsg(msg);
+          setFeedbackState('error');
+          if (code?.startsWith('mic_')) {
+            setMicState(code === 'mic_permission_denied' ? 'permission_required' : 'error');
+          }
           session.stop();
           setStatus('idle');
         },
         onClose: () => {
           setStatus('idle');
+          setConnectionState('disconnected');
         },
       });
+      setMicState('ready');
     } catch (err) {
+      if (err instanceof NabrClientError && err.code.startsWith('mic_')) {
+        setMicState(err.code === 'mic_permission_denied' ? 'permission_required' : 'error');
+      }
+      setFeedbackState('error');
       setErrorMsg(err instanceof Error ? err.message : 'Gagal memulai sesi Nabr.');
       setStatus('idle');
     }
@@ -181,6 +245,10 @@ export const NabrTahsinPanel: React.FC<NabrTahsinPanelProps> = ({
     sessionRef.current = null;
     setStatus('idle');
   };
+
+  const isActive = status === 'listening' || status === 'reconnecting';
+  const nabrConfigured = diagnostics?.nabr.configured ?? configured === true;
+  const micReady = micState === 'ready';
 
   return (
     <div className="rounded-2xl border border-amber-200 dark:border-amber-900/60 bg-amber-50/40 dark:bg-amber-950/20 p-4 space-y-3">
@@ -196,7 +264,7 @@ export const NabrTahsinPanel: React.FC<NabrTahsinPanelProps> = ({
           <p className="text-xs text-[#4F5E56] dark:text-[#9FB0A7] mt-0.5">{c.subtitle}</p>
         </div>
 
-        {status === 'listening' ? (
+        {isActive ? (
           <button
             type="button"
             onClick={handleStop}
@@ -222,6 +290,39 @@ export const NabrTahsinPanel: React.FC<NabrTahsinPanelProps> = ({
         )}
       </div>
 
+      {adminProAccess && (
+        <div className="space-y-2 rounded-xl border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/60 dark:bg-emerald-950/20 px-3 py-2 text-[11px]">
+          <div className="inline-flex items-center gap-1.5 font-semibold text-emerald-800 dark:text-emerald-300">
+            <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+            <span>Pro Testing Access: Active</span>
+          </div>
+          <div className="rounded-lg bg-white/80 dark:bg-[#131A17] px-3 py-2 space-y-1">
+            <DiagnosticRow
+              label="NABR Configuration"
+              value={nabrConfigured ? 'Configured' : 'Missing'}
+              tone={nabrConfigured ? 'ok' : 'err'}
+            />
+            <DiagnosticRow
+              label="Session Connection"
+              value={connectionState === 'connected' ? 'Connected' : 'Disconnected'}
+              tone={connectionState === 'connected' ? 'ok' : 'warn'}
+            />
+            <DiagnosticRow
+              label="Microphone"
+              value={micReady ? 'Ready' : 'Permission Required'}
+              tone={micReady ? 'ok' : micState === 'error' ? 'err' : 'warn'}
+            />
+            <DiagnosticRow
+              label="Realtime Feedback"
+              value={
+                feedbackState === 'receiving' ? 'Receiving' : feedbackState === 'error' ? 'Error' : 'Waiting'
+              }
+              tone={feedbackState === 'receiving' ? 'ok' : feedbackState === 'error' ? 'err' : 'warn'}
+            />
+          </div>
+        </div>
+      )}
+
       {configured === false && (
         <div className="flex items-start gap-2 rounded-xl bg-white/80 dark:bg-[#131A17] border border-amber-200 dark:border-amber-900 px-3 py-2 text-xs text-amber-900 dark:text-amber-200">
           <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
@@ -236,15 +337,17 @@ export const NabrTahsinPanel: React.FC<NabrTahsinPanelProps> = ({
         </div>
       )}
 
-      {(status === 'listening' || confirmedKeys.length > 0 || substitutions.length > 0) && (
+      {(isActive || confirmedKeys.length > 0 || substitutions.length > 0) && (
         <div className="rounded-xl border border-[#E5EAE6] dark:border-[#212C27] bg-white dark:bg-[#0D1210] px-3.5 py-3 space-y-2 text-xs">
           <div className="flex items-center justify-between text-[#4F5E56] dark:text-[#9FB0A7]">
             <span>
               {c.confirmed}: <strong className="font-mono">{confirmedKeys.length}</strong>
               {pendingKeys.length > 0 ? ` · ${c.pending}: ${pendingKeys.length}` : ''}
             </span>
-            {status === 'listening' && (
-              <span className="text-amber-700 dark:text-amber-300 font-medium">{c.listening}</span>
+            {isActive && (
+              <span className="text-amber-700 dark:text-amber-300 font-medium">
+                {status === 'reconnecting' ? c.reconnecting : c.listening}
+              </span>
             )}
           </div>
           {substitutions.length > 0 ? (

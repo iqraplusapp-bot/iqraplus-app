@@ -21,6 +21,7 @@ import {
   Moon,
   RefreshCw,
   Search,
+  ShieldCheck,
   Smartphone,
   Sun,
   Target,
@@ -323,6 +324,7 @@ export const SettingsView: React.FC = () => {
     streakDays,
     placementLevel,
     isPro,
+    adminProAccess,
     dailyPageTarget,
     setDailyPageTarget,
     reminderEnabled,
@@ -1834,6 +1836,12 @@ export const SettingsView: React.FC = () => {
                       {isPro ? pc.proStatus : pc.freeStatus}
                     </strong>
                   </p>
+                  {adminProAccess && (
+                    <span className="mt-1 inline-flex items-center gap-1 rounded-full border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/70 dark:bg-emerald-950/30 px-2 py-0.5 text-[10px] font-semibold text-emerald-800 dark:text-emerald-300">
+                      <ShieldCheck className="w-3 h-3" />
+                      <span>Pro Testing Access: Active</span>
+                    </span>
+                  )}
                 </div>
               </div>
               {!isPro && (
