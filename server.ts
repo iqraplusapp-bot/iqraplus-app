@@ -15,6 +15,19 @@ import {
   openRouterChatText,
 } from './server/openrouter.js';
 import { retrieveIslamicReferences } from './server/islamicRag.js';
+import { isValidArabicRootQuery, lookupQuranRootStats } from './server/quranRootIndex.js';
+import {
+  GEMINI_TAHSIN_MODEL,
+  GeminiTahsinError,
+  analyzeRecitationWithGemini,
+  isGeminiConfigured,
+  normalizeAudioMime,
+} from './server/geminiTahsin.js';
+import {
+  GeminiTutorError,
+  generateGeminiTutorCoaching,
+  validateTutorVoiceRequest,
+} from './server/geminiTutor.js';
 
 dotenv.config();
 
@@ -40,6 +53,8 @@ app.get('/api/ai/status', (_req, res) => {
     provider: 'openrouter',
     model: OPENROUTER_FREE_MODEL,
     openrouterConfigured: isOpenRouterConfigured(),
+    geminiConfigured: isGeminiConfigured(),
+    geminiTahsinModel: GEMINI_TAHSIN_MODEL,
     rag: {
       quranFoundationPublic: true,
       kemenagTafsir: true,
@@ -49,6 +64,86 @@ app.get('/api/ai/status', (_req, res) => {
     ttsLegacyGeminiEnabled: false,
     ttsLegacyGeminiConfigured: false,
   });
+});
+
+// Qur'an Root Concordance & Diverse Morphology Index (cached from mustafa0x/quran-morphology)
+app.get('/api/quran/root-stats', async (req, res) => {
+  const rawRoot = typeof req.query.root === 'string' ? req.query.root.trim() : '';
+  if (!isValidArabicRootQuery(rawRoot)) {
+    res.status(400).json({ error: 'Parameter akar kata Arab tidak valid.' });
+    return;
+  }
+  try {
+    const stats = await lookupQuranRootStats(rawRoot);
+    if (!stats) {
+      res.status(404).json({ error: 'Akar kata tidak ditemukan dalam korpus Al-Qur\'an.' });
+      return;
+    }
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.json(stats);
+  } catch (err) {
+    console.error('Root Stats Error:', err instanceof Error ? err.message : err);
+    res.status(502).json({ error: 'Gagal memuat indeks morfologi Al-Qur\'an. Coba lagi.' });
+  }
+});
+
+// Real-time / post-take Gemini AI Tahsin Coach (server-side audio multimodal analysis)
+app.post('/api/ai/tahsin', async (req, res) => {
+  try {
+    const { audioBase64, mimeType, arabicText, surahName, ayahNumber, language, mode } = req.body ?? {};
+    if (typeof audioBase64 !== 'string' || audioBase64.length < 200) {
+      res.status(400).json({ error: 'Rekaman audio terlalu pendek atau tidak valid.' });
+      return;
+    }
+    // Cap decoded audio size at ~8 MB (base64 length <= ~11M chars)
+    if (audioBase64.length > 11_000_000) {
+      res.status(413).json({ error: 'Ukuran rekaman audio terlalu besar (maksimal 8 MB).' });
+      return;
+    }
+    const cleanBase64 = audioBase64.replace(/^data:audio\/[^;]+(?:;[^,]+)*;base64,/i, '').trim();
+    if (!/^[A-Za-z0-9+/=\s]+$/.test(cleanBase64)) {
+      res.status(400).json({ error: 'Format base64 audio tidak valid.' });
+      return;
+    }
+
+    const normalizedMime = typeof mimeType === 'string' ? normalizeAudioMime(mimeType) : null;
+    if (!normalizedMime) {
+      res.status(400).json({ error: 'Format MIME audio tidak didukung.' });
+      return;
+    }
+
+    if (typeof arabicText !== 'string' || !arabicText.trim()) {
+      res.status(400).json({ error: 'Teks ayat acuan wajib dikirim.' });
+      return;
+    }
+
+    const langCode: 'id' | 'en' | 'ar' =
+      language === 'ar' ? 'ar' : language === 'en' ? 'en' : 'id';
+    const safeMode: 'live_chunk' | 'final_take' =
+      mode === 'live_chunk' ? 'live_chunk' : 'final_take';
+
+    const feedback = await analyzeRecitationWithGemini({
+      audioBase64: cleanBase64.replace(/\s+/g, ''),
+      mimeType: normalizedMime,
+      arabicText: arabicText.trim().slice(0, 2000),
+      surahName: typeof surahName === 'string' && surahName.trim() ? surahName.trim().slice(0, 80) : 'Al-Qur\'an',
+      ayahNumber: Math.max(1, Math.min(286, Number(ayahNumber) || 1)),
+      language: langCode,
+      mode: safeMode,
+    });
+
+    res.json(feedback);
+  } catch (err) {
+    if (err instanceof GeminiTahsinError) {
+      res.status(err.status).json({ error: err.message, code: err.code });
+      return;
+    }
+    console.error('Gemini Tahsin Error:', err instanceof Error ? err.message : err);
+    res.status(502).json({
+      error: 'Gagal menganalisis bacaan dengan AI Tahsin Coach.',
+      code: 'GEMINI_TAHSIN_ERROR',
+    });
+  }
 });
 
 // Nabr Pro engine status (never exposes API key)
@@ -444,6 +539,33 @@ app.post('/api/ai/tutor', async (req, res) => {
     res.json({ explanation, provider: 'openrouter/free' });
   } catch (err) {
     handleOpenRouterError(res, 'AI Tutor Error', err, 'Gagal memuat penjelasan tutor AI.');
+  }
+});
+
+// 5b. Gemini Voice Tutor for structured, confirmed TajweedFormer assessment events only
+app.post('/api/ai/tutor-voice', async (req, res) => {
+  const validated = validateTutorVoiceRequest(req.body);
+  if (!validated) {
+    res.status(400).json({
+      error: 'Payload structured assessment event tidak valid.',
+      code: 'INVALID_TUTOR_EVENT',
+    });
+    return;
+  }
+
+  try {
+    const result = await generateGeminiTutorCoaching(validated);
+    res.json(result);
+  } catch (err) {
+    if (err instanceof GeminiTutorError) {
+      res.status(err.status).json({ error: err.message, code: err.code });
+      return;
+    }
+    console.error('Gemini Tutor Voice Error:', err instanceof Error ? err.message : err);
+    res.status(502).json({
+      error: 'Gemini Voice Tutor sementara tidak tersedia.',
+      code: 'GEMINI_TUTOR_ERROR',
+    });
   }
 });
 

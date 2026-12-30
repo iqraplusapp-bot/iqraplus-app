@@ -33,6 +33,7 @@ import {
 import { useApp, type AccountRole, type AppView, type IbadahTool } from '../contexts/AppContext';
 import { SURAHS } from '../data/surahs';
 import { DAILY_TADABBUR_VERSES } from '../data/quranOffline';
+import { WaqfArabicText } from './WaqfGlyph';
 import { ReadingStatsCard } from './ReadingStatsCard';
 import { getHijriDisplay, getNextPrayer, getNextRamadhanCountdown } from '../lib/prayerTimes';
 import { TALIM_LESSONS } from '../data/talimLessons';
@@ -967,7 +968,7 @@ export const HomeView: React.FC = () => {
                 <span>QS. {dailyVerse.surahName} : {dailyVerse.ayahNumber}</span>
               </div>
               <p dir="rtl" className="font-arabic text-2xl sm:text-3xl text-right leading-[2.2] text-[#17211C] dark:text-[#EEF2EE]">
-                {dailyVerse.arabic}{' '}
+                <WaqfArabicText arabic={dailyVerse.arabic} language={language} />{' '}
                 <span className="text-[#A67C35] dark:text-[#DFC27D] text-2xl select-none">
                   {formatAyahMarker(dailyVerse.ayahNumber)}
                 </span>

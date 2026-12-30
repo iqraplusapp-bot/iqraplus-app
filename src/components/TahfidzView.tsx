@@ -18,10 +18,11 @@ import {
 } from 'lucide-react';
 import { useApp } from '../contexts/AppContext';
 import { SURAHS } from '../data/surahs';
-import { fetchMushafPage, fetchSurahAyahs } from '../lib/quranApi';
+import { fetchMushafPage, fetchSurahAyahs, stripLeadingBismillah } from '../lib/quranApi';
 import type { AyahData } from '../data/quranOffline';
 import type { EngineResult } from '../lib/tajweedEngine';
-import { formatAyahMarker, toArabicDigits } from '../lib/tajwid';
+import { formatAyahMarker, isStandaloneWaqfToken, splitWordAndWaqf, toArabicDigits } from '../lib/tajwid';
+import { WaqfBadges } from './WaqfGlyph';
 import { countEngineFlags, getWordHighlightStatus, type MushafWordHighlight } from '../lib/wordHighlight';
 import type { NabrWordHighlightState } from './NabrTahsinPanel';
 import { UnifiedTahsinPanel } from './UnifiedTahsinPanel';
@@ -1122,7 +1123,9 @@ export const TahfidzView: React.FC = () => {
                     const showSurahBanner =
                       scope === 'halaman' &&
                       (gIdx === 0 || stageAyahs[gIdx - 1].surahNumber !== grp.surahNumber);
-                    const words = grp.arabic.split(/\s+/).filter(Boolean);
+                    const words = stripLeadingBismillah(grp.arabic, grp.surahNumber, grp.number)
+                      .split(/\s+/)
+                      .filter(Boolean);
                     return (
                       <React.Fragment key={`${grp.surahNumber}-${grp.number}`}>
                         {showSurahBanner && (
@@ -1132,6 +1135,26 @@ export const TahfidzView: React.FC = () => {
                         )}
                         <span className="inline">
                           {words.map((word, wIdx) => {
+                            if (isStandaloneWaqfToken(word)) {
+                              const { waqfs } = splitWordAndWaqf(word);
+                              return (
+                                <WaqfBadges
+                                  key={`${grp.surahNumber}-${grp.number}-wq-${wIdx}`}
+                                  waqfs={waqfs}
+                                  language={language}
+                                />
+                              );
+                            }
+                            const { base: cleanWord, waqfs: trailingWaqfs } = splitWordAndWaqf(word);
+                            if (!cleanWord) {
+                              return (
+                                <WaqfBadges
+                                  key={`${grp.surahNumber}-${grp.number}-wq-${wIdx}`}
+                                  waqfs={trailingWaqfs}
+                                  language={language}
+                                />
+                              );
+                            }
                             const gIdxNow = runningGlobalIdx++;
                             const wKey = `${grp.surahNumber}-${grp.number}-${wIdx}`;
                             const hl = getWordHighlightStatus({
@@ -1151,24 +1174,28 @@ export const TahfidzView: React.FC = () => {
                               hl.status === 'review';
 
                             return (
-                              <button
-                                key={wKey}
-                                type="button"
-                                title={hl.reason}
-                                onClick={() => {
-                                  setRevealedKeys((prev) => {
-                                    const next = new Set(prev);
-                                    next.add(wKey);
-                                    return next;
-                                  });
-                                  speakWord(word);
-                                }}
-                                className={`px-2 py-0.5 mx-0.5 my-1 rounded-xl transition-all cursor-pointer inline-block ${HIGHLIGHT_CLASS[hl.status]}`}
-                              >
-                                <span className={revealed ? '' : 'blur-md select-none opacity-45'}>
-                                  {word}
-                                </span>
-                              </button>
+                              <React.Fragment key={wKey}>
+                                <button
+                                  type="button"
+                                  title={hl.reason}
+                                  onClick={() => {
+                                    setRevealedKeys((prev) => {
+                                      const next = new Set(prev);
+                                      next.add(wKey);
+                                      return next;
+                                    });
+                                    speakWord(cleanWord);
+                                  }}
+                                  className={`px-2 py-0.5 mx-0.5 my-1 rounded-xl transition-all cursor-pointer inline-block ${HIGHLIGHT_CLASS[hl.status]}`}
+                                >
+                                  <span className={revealed ? '' : 'blur-md select-none opacity-45'}>
+                                    {cleanWord}
+                                  </span>
+                                </button>
+                                {trailingWaqfs.length > 0 && (
+                                  <WaqfBadges waqfs={trailingWaqfs} language={language} />
+                                )}
+                              </React.Fragment>
                             );
                           })}
                           <span className="font-arabic text-[#A67C35] dark:text-[#DFC27D] text-2xl mx-1 select-none">

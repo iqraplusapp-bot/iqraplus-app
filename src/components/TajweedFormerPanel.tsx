@@ -1,8 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertCircle, CheckCircle2, Loader2, Mic, Play, Sparkles, Square, Stethoscope } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Loader2, Mic, Play, Send, Sparkles, Square, Stethoscope, Volume2, VolumeX } from 'lucide-react';
 import { useApp } from '../contexts/AppContext';
 import { SURAHS } from '../data/surahs';
-import { generateTutorExplanation } from '../lib/firebaseAiTutor';
 import {
   extractEngineHeads,
   formatTajweedError,
@@ -18,6 +17,11 @@ import {
   type TajweedSession,
 } from '../lib/tajweedFormer';
 import { runFeedbackEngine, type EngineResult } from '../lib/tajweedEngine';
+import {
+  TahsinFeedbackOrchestrator,
+  type FeedbackPolicyMode,
+  type OrchestratorSnapshot,
+} from '../lib/tahsinFeedbackOrchestrator';
 
 interface TajweedFormerPanelProps {
   surahNumber: number;
@@ -48,10 +52,18 @@ const COPY = {
     expected: 'Rujukan',
     heard: 'Terdengar',
     unvalidated: 'belum tervalidasi',
-    tutorHeading: 'Tutor AI (OpenRouter Free)',
-    tutorNote: 'Menjelaskan hasil mesin TajweedFormer — bukan penilaian ulang atau fatwa.',
+    tutorHeading: 'Tutor AI',
+    tutorNote: 'Menjelaskan temuan terkonfirmasi TajweedFormer — bukan penilaian ulang atau fatwa.',
     tutorLoading: 'Menyiapkan penjelasan latihan…',
-    tutorUnavailable: 'Tutor AI (OpenRouter Free) belum dikonfigurasi di server. Hasil mesin TajweedFormer di atas tetap tersedia penuh.',
+    tutorUnavailable: 'Tutor AI belum tersedia. Hasil mesin TajweedFormer & penanda mushaf tetap aktif.',
+    modeSilent: 'Senyap',
+    modeGuided: 'Terpandu',
+    modeInteractive: 'Interaktif',
+    playQari: 'Contoh Qari',
+    fallbackBadge: 'Teks (OpenRouter)',
+    awaitingRepeat: 'Ulangi bagian ini lalu tunggu pemeriksaan berikutnya.',
+    askPlaceholder: 'Tanya seputar catatan bacaan ini…',
+    askSend: 'Tanya',
   },
   en: {
     title: 'TajweedFormer (On-Device)',
@@ -73,10 +85,18 @@ const COPY = {
     expected: 'Expected',
     heard: 'Heard',
     unvalidated: 'not validated yet',
-    tutorHeading: 'AI Tutor (OpenRouter Free)',
-    tutorNote: 'Explains TajweedFormer engine results — not a re-judgement or ruling.',
+    tutorHeading: 'AI Tutor',
+    tutorNote: 'Explains confirmed TajweedFormer findings — not a re-judgement or ruling.',
     tutorLoading: 'Preparing coaching tips…',
-    tutorUnavailable: 'OpenRouter Free AI Tutor is not configured on the server yet. The TajweedFormer engine results above remain fully available.',
+    tutorUnavailable: 'AI Tutor is unavailable right now. TajweedFormer results and Mushaf highlights remain active.',
+    modeSilent: 'Silent',
+    modeGuided: 'Guided',
+    modeInteractive: 'Interactive',
+    playQari: 'Qari Example',
+    fallbackBadge: 'Text Fallback (OpenRouter)',
+    awaitingRepeat: 'Repeat this spot and wait for the next check.',
+    askPlaceholder: 'Ask about this feedback…',
+    askSend: 'Ask',
   },
   ar: {
     title: 'TajweedFormer (على الجهاز)',
@@ -98,10 +118,18 @@ const COPY = {
     expected: 'الأصل',
     heard: 'المسموع',
     unvalidated: 'قيد التحقق',
-    tutorHeading: 'المعلّم الذكي (OpenRouter Free)',
-    tutorNote: 'يشرح نتائج محرك TajweedFormer فقط دون إعادة تقييم أو إصدار حكم شرعي.',
+    tutorHeading: 'المعلّم الذكي',
+    tutorNote: 'يشرح النتائج المؤكدة من TajweedFormer فقط دون إعادة تقييم أو إصدار حكم شرعي.',
     tutorLoading: 'جارٍ إعداد نصائح التدريب…',
-    tutorUnavailable: 'خدمة المعلّم الذكي (OpenRouter Free) غير مُعدّة على الخادم بعد. نتائج محرك TajweedFormer أعلاه متاحة بالكامل.',
+    tutorUnavailable: 'المعلّم الذكي غير متاح حالياً. تظل نتائج TajweedFormer وتظليل المصحف فعّالين.',
+    modeSilent: 'صامت',
+    modeGuided: 'موجّه',
+    modeInteractive: 'تفاعلي',
+    playQari: 'مثال قارئ',
+    fallbackBadge: 'نص بديل (OpenRouter)',
+    awaitingRepeat: 'أعد القراءة وانتظر الفحص التالي.',
+    askPlaceholder: 'اسأل حول هذه الملاحظة…',
+    askSend: 'إرسال',
   },
 } as const;
 
@@ -140,9 +168,10 @@ export const TajweedFormerPanel: React.FC<TajweedFormerPanelProps> = ({
   const [tentativeText, setTentativeText] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [engineResult, setEngineResult] = useState<EngineResult | null>(null);
-  const [tutorText, setTutorText] = useState('');
-  const [tutorLoading, setTutorLoading] = useState(false);
-  const [tutorUnavailable, setTutorUnavailable] = useState(false);
+  const [policyMode, setPolicyMode] = useState<FeedbackPolicyMode>('guided');
+  const [voiceEnabled, setVoiceEnabled] = useState(true);
+  const [orchSnap, setOrchSnap] = useState<OrchestratorSnapshot | null>(null);
+  const [questionDraft, setQuestionDraft] = useState('');
   const [diagnosis, setDiagnosis] = useState<TajweedDiagnosis | null>(null);
   const [activeClipName, setActiveClipName] = useState<string | null>(null);
   const [downloadPct, setDownloadPct] = useState<number | null>(null);
@@ -152,6 +181,50 @@ export const TajweedFormerPanel: React.FC<TajweedFormerPanelProps> = ({
   const finishPromiseRef = useRef<ReturnType<TajweedSession['finish']> | null>(null);
   const autoRanRef = useRef(false);
   const activeRunIdRef = useRef(0);
+  const orchestratorRef = useRef<TahsinFeedbackOrchestrator | null>(null);
+  const qariAudioRef = useRef<HTMLAudioElement | null>(null);
+
+  useEffect(() => {
+    const surahName = SURAHS.find((s) => s.number === surahNumber)?.name ?? `Surah ${surahNumber}`;
+    const orch = new TahsinFeedbackOrchestrator({
+      mode: policyMode,
+      language,
+      surahNumber,
+      surahName,
+      ayahNumber,
+      voiceEnabled,
+      onStateChange: (snap) => setOrchSnap(snap),
+    });
+    orchestratorRef.current = orch;
+    setOrchSnap(orch.getSnapshot());
+    return () => {
+      orch.destroy();
+      orchestratorRef.current = null;
+      if (qariAudioRef.current) {
+        qariAudioRef.current.pause();
+        qariAudioRef.current = null;
+      }
+    };
+    // Initialize orchestrator once on mount; context updates sync below.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    const surahName = SURAHS.find((s) => s.number === surahNumber)?.name ?? `Surah ${surahNumber}`;
+    orchestratorRef.current?.setContext(surahNumber, ayahNumber, surahName);
+  }, [surahNumber, ayahNumber]);
+
+  useEffect(() => {
+    orchestratorRef.current?.setMode(policyMode);
+  }, [policyMode]);
+
+  useEffect(() => {
+    orchestratorRef.current?.setLanguage(language);
+  }, [language]);
+
+  useEffect(() => {
+    orchestratorRef.current?.setVoiceEnabled(voiceEnabled);
+  }, [voiceEnabled]);
 
   // Stop active take if page becomes hidden (per ref/web.md)
   useEffect(() => {
@@ -160,6 +233,7 @@ export const TajweedFormerPanel: React.FC<TajweedFormerPanelProps> = ({
         const sess = sessionRef.current;
         sessionRef.current = null;
         sess.cancel().catch(() => {});
+        orchestratorRef.current?.handleMicInterruption('Tab hidden while listening.');
         setStatus('idle');
         setHiddenNotice(true);
       }
@@ -182,17 +256,16 @@ export const TajweedFormerPanel: React.FC<TajweedFormerPanelProps> = ({
       }
 
       const runId = ++activeRunIdRef.current;
+      const surahName = SURAHS.find((s) => s.number === surahNumber)?.name ?? `Surah ${surahNumber}`;
       setErrorMsg(null);
       setEngineResult(null);
       onEngineResult?.(null, { surahNumber, ayahNumber });
-      setTutorText('');
-      setTutorLoading(false);
-      setTutorUnavailable(false);
       setSettledText('');
       setTentativeText('');
       setHiddenNotice(false);
       setActiveClipName(clip ? clip.name : null);
       setStatus('loading');
+      orchestratorRef.current?.startSession(surahNumber, ayahNumber, surahName);
 
       try {
         const client = await getTajweedClient();
@@ -275,33 +348,16 @@ export const TajweedFormerPanel: React.FC<TajweedFormerPanelProps> = ({
               setEngineResult(res);
               onEngineResult?.(res, { surahNumber, ayahNumber });
 
-              // Stream pedagogical explanation strictly from the engine's post-take flags
+              // Push validated engine result through the Feedback Orchestrator:
+              // immediate Mushaf update + pause-gated Gemini Voice Tutor with OpenRouter text fallback.
               const surahName = SURAHS.find((s) => s.number === surahNumber)?.name ?? `Surah ${surahNumber}`;
-              setTutorLoading(true);
-              generateTutorExplanation(
-                {
-                  surahName,
-                  surahNumber,
-                  ayahNumber,
-                  language,
-                  engineResult: res,
-                },
-                (partial) => {
-                  if (runId === activeRunIdRef.current) {
-                    setTutorText(partial);
-                  }
-                }
-              )
-                .catch(() => {
-                  if (runId === activeRunIdRef.current) {
-                    setTutorUnavailable(true);
-                  }
-                })
-                .finally(() => {
-                  if (runId === activeRunIdRef.current) {
-                    setTutorLoading(false);
-                  }
-                });
+              orchestratorRef.current?.ingestEngineResult({
+                result: res,
+                surahNumber,
+                ayahNumber,
+                surahName,
+              });
+              orchestratorRef.current?.setNaturalPause(true);
             }
           }
         }
@@ -315,6 +371,7 @@ export const TajweedFormerPanel: React.FC<TajweedFormerPanelProps> = ({
       } catch (err) {
         if (runId === activeRunIdRef.current) {
           setErrorMsg(formatTajweedError(err));
+          orchestratorRef.current?.handleMicInterruption(formatTajweedError(err));
         }
       } finally {
         if (runId === activeRunIdRef.current) {
@@ -325,7 +382,7 @@ export const TajweedFormerPanel: React.FC<TajweedFormerPanelProps> = ({
         }
       }
     },
-    [ayahNumber, configured, keyWarningMsg, language, onEngineResult, surahNumber]
+    [ayahNumber, configured, keyWarningMsg, onEngineResult, surahNumber]
   );
 
   const handleStop = async () => {
@@ -376,6 +433,37 @@ export const TajweedFormerPanel: React.FC<TajweedFormerPanelProps> = ({
       handleRunSample();
     }
   }, [autoRunSample, configured, handleRunSample, showSampleControl]);
+
+  const handlePlayQariExample = (urls: string[]) => {
+    const first = urls[0];
+    if (!first) return;
+    if (qariAudioRef.current) {
+      qariAudioRef.current.pause();
+      qariAudioRef.current = null;
+    }
+    const audio = new Audio(first);
+    qariAudioRef.current = audio;
+    audio.onerror = () => {
+      if (urls[1] && qariAudioRef.current === audio) {
+        const fallback = new Audio(urls[1]);
+        qariAudioRef.current = fallback;
+        fallback.play().catch(() => {});
+      }
+    };
+    audio.play().catch(() => {});
+  };
+
+  const handleAskTutor = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const q = questionDraft.trim();
+    if (!q || !orchestratorRef.current) return;
+    setQuestionDraft('');
+    await orchestratorRef.current.askLearnerQuestion(q);
+  };
+
+  const tutorResponse = orchSnap?.activeTutorResponse ?? null;
+  const tutorLoading = Boolean(orchSnap?.tutorInFlight);
+  const tutorUnavailable = Boolean(!tutorLoading && !tutorResponse && orchSnap?.lastError && policyMode !== 'silent' && engineResult);
 
   const totalFlags = engineResult
     ? engineResult.activeSiteFlags.length +
@@ -533,26 +621,103 @@ export const TajweedFormerPanel: React.FC<TajweedFormerPanelProps> = ({
         </div>
       )}
 
-      {(tutorLoading || tutorText || tutorUnavailable) && (
-        <div className="rounded-xl border border-[#DCE3DD] dark:border-[#24302A] bg-[#F4F8F5] dark:bg-[#141D18] px-3.5 py-3 space-y-1.5">
-          <div className="flex items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[#E5EAE6] dark:border-[#212C27]">
+        <div className="inline-flex items-center gap-1 p-0.5 rounded-lg bg-[#F1F5F2] dark:bg-[#19221E]" role="group" aria-label="Feedback policy mode">
+          {(['silent', 'guided', 'interactive'] as FeedbackPolicyMode[]).map((m) => (
+            <button
+              key={m}
+              type="button"
+              onClick={() => setPolicyMode(m)}
+              className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors ${
+                policyMode === m
+                  ? 'bg-white dark:bg-[#0D1210] text-[#0F5132] dark:text-[#7BC49A] shadow-xs'
+                  : 'text-[#4F5E56] dark:text-[#9FB0A7] hover:text-[#17211C] dark:hover:text-white'
+              }`}
+            >
+              {m === 'silent' ? c.modeSilent : m === 'guided' ? c.modeGuided : c.modeInteractive}
+            </button>
+          ))}
+        </div>
+
+        {policyMode !== 'silent' && (
+          <button
+            type="button"
+            onClick={() => setVoiceEnabled((v) => !v)}
+            className="inline-flex items-center gap-1 text-[11px] font-medium text-[#4F5E56] dark:text-[#9FB0A7] hover:text-[#0F5132] dark:hover:text-[#7BC49A]"
+          >
+            {voiceEnabled ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
+            <span>{voiceEnabled ? 'Voice On' : 'Voice Off'}</span>
+          </button>
+        )}
+      </div>
+
+      {policyMode !== 'silent' && (tutorLoading || tutorResponse || tutorUnavailable) && (
+        <div className="rounded-xl border border-[#DCE3DD] dark:border-[#24302A] bg-[#F4F8F5] dark:bg-[#141D18] px-3.5 py-3 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0F5132] dark:text-[#7BC49A]">
               <Sparkles className="w-3.5 h-3.5" />
               {c.tutorHeading}
+              {tutorResponse?.isFallback && (
+                <span className="text-[10px] font-medium text-amber-800 dark:text-amber-300">
+                  · {c.fallbackBadge}
+                </span>
+              )}
             </span>
-            {tutorLoading && <Loader2 className="w-3.5 h-3.5 animate-spin text-[#0F5132]" />}
+            <div className="flex items-center gap-2">
+              {tutorResponse && tutorResponse.exampleAudioUrls.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => handlePlayQariExample(tutorResponse.exampleAudioUrls)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-[#CFD8D1] dark:border-[#2C3A33] bg-white dark:bg-[#0D1210] px-2 py-1 text-[11px] font-medium text-[#0F5132] dark:text-[#7BC49A] hover:bg-[#E9F1EC] dark:hover:bg-[#19221E]"
+                >
+                  <Volume2 className="w-3 h-3" />
+                  <span>{c.playQari}</span>
+                </button>
+              )}
+              {tutorLoading && <Loader2 className="w-3.5 h-3.5 animate-spin text-[#0F5132]" />}
+            </div>
           </div>
           <p className="text-[11px] text-[#5F6E66] dark:text-[#8E9F96]">{c.tutorNote}</p>
-          {tutorText ? (
-            <p className="text-xs leading-relaxed text-[#17211C] dark:text-[#EEF2EE] whitespace-pre-line">
-              {tutorText}
-            </p>
+          {tutorResponse ? (
+            <div className="space-y-1.5">
+              <p className="text-xs leading-relaxed text-[#17211C] dark:text-[#EEF2EE] whitespace-pre-line">
+                {tutorResponse.text}
+              </p>
+              {tutorResponse.repeatPrompt && (
+                <p className="text-[11px] font-medium text-[#0F5132] dark:text-[#7BC49A]">
+                  {tutorResponse.repeatPrompt}
+                </p>
+              )}
+              {orchSnap?.awaitingRepeatForKey && (
+                <p className="text-[11px] text-[#4F5E56] dark:text-[#9FB0A7]">{c.awaitingRepeat}</p>
+              )}
+            </div>
           ) : tutorLoading ? (
             <p className="text-xs text-[#4F5E56] dark:text-[#9FB0A7]">{c.tutorLoading}</p>
           ) : (
             <p className="text-xs text-amber-800 dark:text-amber-300">{c.tutorUnavailable}</p>
           )}
         </div>
+      )}
+
+      {policyMode === 'interactive' && (
+        <form onSubmit={handleAskTutor} className="flex items-center gap-2">
+          <input
+            type="text"
+            value={questionDraft}
+            onChange={(e) => setQuestionDraft(e.target.value)}
+            placeholder={c.askPlaceholder}
+            className="flex-1 min-w-0 rounded-xl border border-[#DCE3DD] dark:border-[#24302A] bg-white dark:bg-[#0D1210] px-3 py-2 text-xs text-[#17211C] dark:text-[#EEF2EE] focus:outline-none focus:ring-2 focus:ring-[#0F5132]/30"
+          />
+          <button
+            type="submit"
+            disabled={!questionDraft.trim() || tutorLoading}
+            className="inline-flex items-center gap-1 rounded-xl bg-[#0F5132] px-3 py-2 text-xs font-semibold text-white hover:bg-[#0B3E26] disabled:opacity-50"
+          >
+            <Send className="w-3.5 h-3.5" />
+            <span>{c.askSend}</span>
+          </button>
+        </form>
       )}
 
       {showSampleControl && diagnosis && (

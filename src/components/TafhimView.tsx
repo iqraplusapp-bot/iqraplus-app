@@ -30,9 +30,10 @@ import {
 } from 'lucide-react';
 import { useApp } from '../contexts/AppContext';
 import { SURAHS } from '../data/surahs';
-import { fetchMushafPage, fetchSurahAyahs, type MushafPageAyah } from '../lib/quranApi';
+import { fetchMushafPage, fetchSurahAyahs, stripLeadingBismillah, type MushafPageAyah } from '../lib/quranApi';
 import type { AyahData } from '../data/quranOffline';
-import { formatAyahMarker, highlightTajwidWords } from '../lib/tajwid';
+import { formatAyahMarker, highlightTajwidWords, parseAyahWithWaqf, type WaqfInfo } from '../lib/tajwid';
+import { WaqfArabicText, WaqfBadges, WaqfLegendStrip } from './WaqfGlyph';
 import { clearMediaSession, playArabicWithFallback, updateMediaSession } from '../lib/qariAudio';
 import { fetchSurahWbw, playWbwWordAudio, type SurahWbwMap, type WbwWord } from '../lib/quranWbw';
 import {
@@ -1275,55 +1276,81 @@ export const TafhimView: React.FC = () => {
                         </div>
 
                         {/* Signature Flowing Word-by-Word Stage (Borderless & Clickable) */}
-                        {showWbw && words.length > 0 ? (
+                        {showWbw && words.length > 0 ? (() => {
+                          const waqfByWordIdx = new Map<number, WaqfInfo[]>();
+                          let wCounter = -1;
+                          for (const seg of parseAyahWithWaqf(a.arabic)) {
+                            if (seg.kind === 'word') {
+                              wCounter += 1;
+                              if (seg.waqfs.length > 0) {
+                                waqfByWordIdx.set(wCounter, [
+                                  ...(waqfByWordIdx.get(wCounter) ?? []),
+                                  ...seg.waqfs,
+                                ]);
+                              }
+                            } else if (seg.kind === 'waqf' && wCounter >= 0) {
+                              waqfByWordIdx.set(wCounter, [
+                                ...(waqfByWordIdx.get(wCounter) ?? []),
+                                ...seg.waqfs,
+                              ]);
+                            }
+                          }
+                          return (
                           <div dir="rtl" className="flex flex-wrap gap-x-2.5 gap-y-5 py-1">
-                            {words.map((w) => {
+                            {words.map((w, wIdx) => {
                               const isSelected = activeWordForAyah?.position === w.position;
                               const tajwidRule = showTajwid
                                 ? highlightTajwidWords(w.arabic)[0]?.rule
                                 : 'normal';
+                              const waqfsHere = waqfByWordIdx.get(wIdx) ?? [];
                               return (
-                                <button
-                                  key={`${a.number}-${w.position}`}
-                                  type="button"
-                                  onClick={() => {
-                                    saveLastRead(surahMeta.number, a.number);
-                                    setActiveAyahNum(a.number);
-                                    setSelectedWord({ ayahNumber: a.number, word: w });
-                                    playWbwWordAudio({
-                                      word: w.arabic,
-                                      audioUrl: w.audioUrl,
-                                      audioRef: wordAudioRef,
-                                    });
-                                  }}
-                                  className={`group flex flex-col items-center px-2.5 py-1.5 rounded-xl transition-all cursor-pointer ${
-                                    isSelected
-                                      ? 'bg-[#0F5132]/12 dark:bg-[#7BC49A]/15 ring-1 ring-[#0F5132]/40'
-                                      : 'hover:bg-[#0F5132]/[0.06] dark:hover:bg-[#7BC49A]/[0.08]'
-                                  }`}
-                                >
-                                  <span
-                                    className={`font-arabic ${wbwArabicClass} leading-[1.95] ${
-                                      tajwidRule && tajwidRule !== 'normal' ? `tajwid-${tajwidRule}` : ''
+                                <React.Fragment key={`${a.number}-${w.position}`}>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      saveLastRead(surahMeta.number, a.number);
+                                      setActiveAyahNum(a.number);
+                                      setSelectedWord({ ayahNumber: a.number, word: w });
+                                      playWbwWordAudio({
+                                        word: w.arabic,
+                                        audioUrl: w.audioUrl,
+                                        audioRef: wordAudioRef,
+                                      });
+                                    }}
+                                    className={`group flex flex-col items-center px-2.5 py-1.5 rounded-xl transition-all cursor-pointer ${
+                                      isSelected
+                                        ? 'bg-[#0F5132]/12 dark:bg-[#7BC49A]/15 ring-1 ring-[#0F5132]/40'
+                                        : 'hover:bg-[#0F5132]/[0.06] dark:hover:bg-[#7BC49A]/[0.08]'
                                     }`}
                                   >
-                                    {w.arabic}
-                                  </span>
-                                  {showLatin && w.transliteration && (
+                                    <span
+                                      className={`font-arabic ${wbwArabicClass} leading-[1.95] ${
+                                        tajwidRule && tajwidRule !== 'normal' ? `tajwid-${tajwidRule}` : ''
+                                      }`}
+                                    >
+                                      {w.arabic}
+                                    </span>
+                                    {showLatin && w.transliteration && (
+                                      <span
+                                        dir="ltr"
+                                        className="text-[10.5px] italic text-[#0F5132] dark:text-[#8AD1A8] leading-tight mt-0.5"
+                                      >
+                                        {w.transliteration}
+                                      </span>
+                                    )}
                                     <span
                                       dir="ltr"
-                                      className="text-[10.5px] italic text-[#0F5132] dark:text-[#8AD1A8] leading-tight mt-0.5"
+                                      className={`text-[11px] leading-snug max-w-[126px] text-center mt-0.5 ${mutedTextClass} group-hover:text-current`}
                                     >
-                                      {w.transliteration}
+                                      {w.translation}
+                                    </span>
+                                  </button>
+                                  {waqfsHere.length > 0 && (
+                                    <span className="self-center font-arabic text-2xl sm:text-3xl leading-none">
+                                      <WaqfBadges waqfs={waqfsHere} language={language} />
                                     </span>
                                   )}
-                                  <span
-                                    dir="ltr"
-                                    className={`text-[11px] leading-snug max-w-[126px] text-center mt-0.5 ${mutedTextClass} group-hover:text-current`}
-                                  >
-                                    {w.translation}
-                                  </span>
-                                </button>
+                                </React.Fragment>
                               );
                             })}
                             <button
@@ -1336,7 +1363,8 @@ export const TafhimView: React.FC = () => {
                               {formatAyahMarker(a.number)}
                             </button>
                           </div>
-                        ) : (
+                          );
+                        })() : (
                           <button
                             type="button"
                             onClick={() => openDrawer(a, 'tafsir')}
@@ -1344,16 +1372,11 @@ export const TafhimView: React.FC = () => {
                             title={c.fullDetail}
                           >
                             <p dir="rtl" className={`font-arabic ${arabicSizeClass} leading-[2.35]`}>
-                              {showTajwid
-                                ? highlightTajwidWords(a.arabic).map((s, idx) => (
-                                    <span
-                                      key={idx}
-                                      className={s.rule === 'normal' ? '' : `tajwid-${s.rule}`}
-                                    >
-                                      {s.text}{' '}
-                                    </span>
-                                  ))
-                                : `${a.arabic} `}
+                              <WaqfArabicText
+                                arabic={a.arabic}
+                                language={language}
+                                showTajwid={showTajwid}
+                              />{' '}
                               <span className="text-[#A67C35] dark:text-[#DFC27D] text-2xl mx-1 select-none">
                                 {formatAyahMarker(a.number)}
                               </span>
@@ -1724,6 +1747,9 @@ export const TafhimView: React.FC = () => {
                     {mushafAyahs.map((a, idx) => {
                       const startsSurah =
                         idx === 0 || mushafAyahs[idx - 1].surahNumber !== a.surahNumber;
+                      const showMushafBismillah =
+                        startsSurah && a.number === 1 && a.surahNumber !== 1 && a.surahNumber !== 9;
+                      const cleanArabic = stripLeadingBismillah(a.arabic, a.surahNumber, a.number);
                       return (
                         <React.Fragment key={`${a.surahNumber}-${a.number}`}>
                           {startsSurah && (
@@ -1731,12 +1757,17 @@ export const TafhimView: React.FC = () => {
                               {a.surahArabicName || a.surahName}
                             </span>
                           )}
+                          {showMushafBismillah && (
+                            <span className="block text-center font-arabic text-2xl leading-[2.2] mb-2">
+                              بِسْمِ اللّٰهِ الرَّحْمٰنِ الرَّحِيْمِ
+                            </span>
+                          )}
                           <span
                             onClick={() => {
                               setActiveSurah(a.surahNumber);
                               const placeholder: AyahData = {
                                 number: a.number,
-                                arabic: a.arabic,
+                                arabic: cleanArabic,
                                 latin: '',
                                 translation: '',
                               };
@@ -1752,16 +1783,11 @@ export const TafhimView: React.FC = () => {
                             title={c.fullDetail}
                             className="cursor-pointer hover:bg-[#0F5132]/10 dark:hover:bg-[#7BC49A]/15 rounded px-1 transition-colors"
                           >
-                            {showTajwid
-                              ? highlightTajwidWords(a.arabic).map((s, sIdx) => (
-                                  <span
-                                    key={sIdx}
-                                    className={s.rule === 'normal' ? '' : `tajwid-${s.rule}`}
-                                  >
-                                    {s.text}{' '}
-                                  </span>
-                                ))
-                              : `${a.arabic} `}
+                            <WaqfArabicText
+                              arabic={cleanArabic}
+                              language={language}
+                              showTajwid={showTajwid}
+                            />{' '}
                             <span className="text-[#A67C35] dark:text-[#DFC27D] text-2xl mx-1 select-none">
                               {formatAyahMarker(a.number)}
                             </span>
@@ -2262,6 +2288,11 @@ export const TafhimView: React.FC = () => {
                 </label>
               </section>
 
+              {/* Waqf Legend */}
+              <section className="pt-5 border-t border-[#E6ECE7] dark:border-[#1E2823]">
+                <WaqfLegendStrip language={language} compact />
+              </section>
+
               {/* Quick Links */}
               <section className="pt-5 border-t border-[#E6ECE7] dark:border-[#1E2823] space-y-2">
                 <p className="text-[11px] font-semibold text-[#5E6E66] dark:text-[#8FA097]">
@@ -2316,6 +2347,16 @@ export const TafhimView: React.FC = () => {
         translationText={
           drawerAyah ? translationMap[drawerAyah.number] || drawerAyah.translation : undefined
         }
+        onNavigateAyah={(targetSurah, targetAyah) => {
+          setDrawerOpen(false);
+          setMode('list');
+          if (targetSurah === activeSurah) {
+            scrollToAyah(targetAyah);
+          } else {
+            setActiveSurah(targetSurah);
+            window.setTimeout(() => scrollToAyah(targetAyah), 450);
+          }
+        }}
         onClose={() => setDrawerOpen(false)}
       />
 

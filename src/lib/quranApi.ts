@@ -4,7 +4,36 @@ import { idbDeleteByPrefix, idbGet, idbListKeysByPrefix, idbSet } from './offlin
 
 const CACHE_PREFIX = 'iqraplus_surah_v1_';
 const TAFSIR_PREFIX = 'iqraplus_tafsir_v1_';
-const PAGE_CACHE_PREFIX = 'iqraplus_page_v1_';
+const PAGE_CACHE_PREFIX = 'iqraplus_page_v2_';
+
+const BISMILLAH_NORM_TOKENS = ['بسم', 'الله', 'الرحمن', 'الرحيم'];
+
+function normalizeWordForBismillah(word: string): string {
+  return word
+    .replace(/[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED\u0640\uFEFF\u200B-\u200F]/g, '')
+    .replace(/[أإآٱ]/g, 'ا')
+    .trim();
+}
+
+/**
+ * Safely strips a prepended Bismillah from ayah 1 of surahs other than Al-Fatihah (1) and At-Tawbah (9),
+ * regardless of diacritic ordering (e.g. alquran.cloud places shadda before fatha in ٱللَّهِ).
+ */
+export function stripLeadingBismillah(text: string, surahNumber: number, ayahNumber: number): string {
+  const cleaned = text.replace(/^\uFEFF/, '').trim();
+  if (surahNumber === 1 || surahNumber === 9 || ayahNumber !== 1) return cleaned;
+  const tokens = cleaned.split(/\s+/).filter(Boolean);
+  if (tokens.length <= 4) return cleaned;
+  const firstFour = tokens.slice(0, 4).map(normalizeWordForBismillah);
+  const matches = BISMILLAH_NORM_TOKENS.every((expected, idx) => {
+    const got = firstFour[idx];
+    return got === expected || (idx === 1 && got === 'لله');
+  });
+  if (matches) {
+    return tokens.slice(4).join(' ').trim();
+  }
+  return cleaned;
+}
 
 export async function fetchSurahAyahs(surahNumber: number): Promise<{ ayahs: AyahData[]; source: 'offline' | 'cache' | 'online' }> {
   const safeNum = Math.min(114, Math.max(1, surahNumber));
@@ -140,7 +169,7 @@ export async function fetchMushafPage(
       const json = await res.json();
       const rawAyahs = json?.data?.ayahs;
       if (Array.isArray(rawAyahs) && rawAyahs.length > 0) {
-        const ayahs: MushafPageAyah[] = rawAyahs.map(
+        const baseAyahs: MushafPageAyah[] = rawAyahs.map(
           (item: {
             numberInSurah: number;
             text: string;
@@ -153,11 +182,41 @@ export async function fetchMushafPage(
               surahName: meta?.name ?? item.surah.englishName ?? `Surah ${item.surah.number}`,
               surahArabicName: meta?.arabicName ?? item.surah.name ?? '',
               number: item.numberInSurah,
-              arabic: item.text,
+              arabic: stripLeadingBismillah(item.text, item.surah.number, item.numberInSurah),
               juz: item.juz ?? meta?.startJuz ?? 1,
             };
           }
         );
+
+        // Enrich with equran.id (Mushaf Standar Indonesia) so every page carries complete waqf signs
+        // and clean ayah-1 text without duplicate Bismillah prefixes.
+        const uniqueSurahs = Array.from(new Set(baseAyahs.map((a) => a.surahNumber)));
+        const surahTextMaps = new Map<number, Map<number, string>>();
+        await Promise.all(
+          uniqueSurahs.map(async (sNum) => {
+            try {
+              const sRes = await fetchSurahAyahs(sNum);
+              if (sRes.source === 'online' || sRes.source === 'cache') {
+                const map = new Map<number, string>();
+                for (const ay of sRes.ayahs) {
+                  map.set(ay.number, ay.arabic);
+                }
+                surahTextMaps.set(sNum, map);
+              }
+            } catch {
+              // keep alquran.cloud text already stripped of leading Bismillah
+            }
+          })
+        );
+
+        const ayahs: MushafPageAyah[] = baseAyahs.map((a) => {
+          const enriched = surahTextMaps.get(a.surahNumber)?.get(a.number);
+          const finalArabic = enriched
+            ? stripLeadingBismillah(enriched, a.surahNumber, a.number)
+            : a.arabic;
+          return { ...a, arabic: finalArabic };
+        });
+
         await idbSet(key, ayahs);
         return { page: safePage, ayahs, source: 'online' };
       }

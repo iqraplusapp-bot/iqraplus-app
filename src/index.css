@@ -97,3 +97,40 @@
 .dark .tajwid-mad { color: #FB7185; }
 .tajwid-ikhfa { color: #6D28D9; }
 .dark .tajwid-ikhfa { color: #C084FC; }
+
+/* Quranic waqf pause marks (authentic raised inline ornaments) */
+.waqf-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-arabic);
+  font-size: 0.62em;
+  line-height: 1.05;
+  position: relative;
+  top: -0.26em;
+  vertical-align: baseline;
+  margin-inline: 0.18em;
+  padding: 0.12em 0.36em;
+  border-radius: 9999px;
+  border: 1px solid color-mix(in srgb, currentColor 32%, transparent);
+  font-weight: 700;
+  letter-spacing: 0;
+  white-space: nowrap;
+  user-select: none;
+  cursor: help;
+}
+.waqf-lazim { color: #BE123C; background: rgba(190, 18, 60, 0.1); }
+.dark .waqf-lazim { color: #FDA4AF; background: rgba(251, 113, 133, 0.18); }
+.waqf-laa { color: #B45309; background: rgba(180, 83, 9, 0.1); }
+.dark .waqf-laa { color: #FCD34D; background: rgba(251, 191, 36, 0.16); }
+.waqf-jaiz { color: #0F5132; background: rgba(15, 81, 50, 0.1); }
+.dark .waqf-jaiz { color: #86EFAC; background: rgba(134, 239, 172, 0.16); }
+.waqf-wasl { color: #0F766E; background: rgba(15, 118, 110, 0.1); }
+.dark .waqf-wasl { color: #5EEAD4; background: rgba(94, 234, 212, 0.16); }
+.waqf-waqf { color: #926824; background: rgba(166, 124, 53, 0.14); }
+.dark .waqf-waqf { color: #F0D48A; background: rgba(223, 194, 125, 0.18); }
+.waqf-muanaqah { color: #6D28D9; background: rgba(109, 40, 217, 0.1); }
+.dark .waqf-muanaqah { color: #D8B4FE; background: rgba(192, 132, 252, 0.18); }
+.waqf-saktah { color: #1D4ED8; background: rgba(29, 78, 216, 0.1); }
+.dark .waqf-saktah { color: #93C5FD; background: rgba(96, 165, 250, 0.18); }
+

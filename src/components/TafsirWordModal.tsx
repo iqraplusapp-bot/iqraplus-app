@@ -21,11 +21,16 @@ import {
 import { playWbwWordAudio, type WbwWord } from '../lib/quranWbw';
 import {
   fetchAyahMorphology,
+  fetchRootStats,
   formatArabicRootSpaced,
   formatFeatureValues,
+  formatMorphFormTag,
   formatPosLabel,
   formatRoleLabel,
+  parseAyahRefList,
+  parseAyahRefToken,
   type AyahMorphologyBundle,
+  type QuranRootStats,
 } from '../lib/quranMorphology';
 import { playArabicWithFallback } from '../lib/qariAudio';
 import type { QariId } from '../lib/readerPrefs';
@@ -48,6 +53,7 @@ interface TafsirWordModalProps {
   qariId: QariId;
   translationText?: string;
   initialEditionId?: TafsirEditionId;
+  onNavigateAyah?: (surahNumber: number, ayahNumber: number) => void;
   onClose: () => void;
 }
 
@@ -62,6 +68,7 @@ export const TafsirWordModal: React.FC<TafsirWordModalProps> = ({
   qariId,
   translationText,
   initialEditionId,
+  onNavigateAyah,
   onClose,
 }) => {
   const { language, saveJournal, addXp, showToast } = useApp();
@@ -80,6 +87,11 @@ export const TafsirWordModal: React.FC<TafsirWordModalProps> = ({
   // Instant Structured Morphology (Quranpedia v2 + IndexedDB cache)
   const [morphology, setMorphology] = useState<AyahMorphologyBundle | null>(null);
   const [morphLoading, setMorphLoading] = useState(false);
+
+  // Root concordance & diverse morphology forms (cached from /api/quran/root-stats)
+  const [rootStats, setRootStats] = useState<QuranRootStats | null>(null);
+  const [rootStatsLoading, setRootStatsLoading] = useState(false);
+  const [showAllForms, setShowAllForms] = useState(false);
 
   // Optional AI Reflection (OpenRouter Free)
   const [aiInsight, setAiInsight] = useState<AiTafhimInsight | null>(null);
@@ -156,6 +168,37 @@ export const TafsirWordModal: React.FC<TafsirWordModalProps> = ({
     };
   }, [open, surahNumber, ayah?.number]);
 
+  const effectiveWordPos =
+    activeWordPos ??
+    wbwWords[0]?.position ??
+    Object.keys(morphology?.words ?? {}).map(Number)[0] ??
+    null;
+  const activeRoot = effectiveWordPos ? morphology?.words?.[effectiveWordPos]?.root ?? null : null;
+
+  useEffect(() => {
+    if (!open || !activeRoot) {
+      setRootStats(null);
+      setRootStatsLoading(false);
+      setShowAllForms(false);
+      return;
+    }
+    let active = true;
+    setRootStats(null);
+    setShowAllForms(false);
+    setRootStatsLoading(true);
+    fetchRootStats(activeRoot)
+      .then((res) => {
+        if (!active) return;
+        setRootStats(res);
+      })
+      .finally(() => {
+        if (active) setRootStatsLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [open, activeRoot]);
+
   useEffect(() => {
     if (!aiLoading) {
       setAiElapsedSec(0);
@@ -204,6 +247,13 @@ export const TafsirWordModal: React.FC<TafsirWordModalProps> = ({
           topicsHeading: 'Related Quran Topics',
           sourceInstant: 'Quranpedia · Instant',
           sourceCached: 'Quranpedia · Offline',
+          rootStatsLoading: 'Counting occurrences across the Qur’an…',
+          rootOccurrences: (occ: number, ayCount: number, forms: number) =>
+            `Appears ${occ}× in ${ayCount} ayahs · ${forms} morphological forms`,
+          morphFormsHeading: 'Morphological Forms from This Root',
+          showMoreForms: (n: number) => `Show ${n} more forms`,
+          showFewerForms: 'Show fewer',
+          jumpHint: 'Click any ayah to open it',
         }
       : language === 'ar'
         ? {
@@ -239,6 +289,13 @@ export const TafsirWordModal: React.FC<TafsirWordModalProps> = ({
             topicsHeading: 'موضوعات الآية ذات الصلة',
             sourceInstant: 'قرآن بيديا · فوري',
             sourceCached: 'قرآن بيديا · محلي',
+            rootStatsLoading: 'جارٍ حساب مواضع الجذر في القرآن…',
+            rootOccurrences: (occ: number, ayCount: number, forms: number) =>
+              `ورد ${occ} مرة في ${ayCount} آية · ${forms} صيغ صرفية`,
+            morphFormsHeading: 'الصيغ والاشتقاقات من هذا الجذر',
+            showMoreForms: (n: number) => `عرض ${n} صيغ إضافية`,
+            showFewerForms: 'عرض أقل',
+            jumpHint: 'اضغط على رقم الآية للانتقال إليها',
           }
         : {
             tabTafsir: 'Tafsir',
@@ -273,6 +330,13 @@ export const TafsirWordModal: React.FC<TafsirWordModalProps> = ({
             topicsHeading: 'Topik Ayat Terkait',
             sourceInstant: 'Quranpedia · Instan',
             sourceCached: 'Quranpedia · Offline',
+            rootStatsLoading: 'Menghitung kemunculan di Al-Qur’an…',
+            rootOccurrences: (occ: number, ayCount: number, forms: number) =>
+              `Muncul ${occ}× dalam ${ayCount} ayat · ${forms} bentuk morfologi`,
+            morphFormsHeading: 'Ragam Bentuk & Morfologi Akar Kata',
+            showMoreForms: (n: number) => `Tampilkan ${n} bentuk lain`,
+            showFewerForms: 'Ringkas',
+            jumpHint: 'Klik nomor ayat untuk langsung menuju ayat',
           };
 
   const askAiTafhim = async () => {
@@ -643,6 +707,110 @@ export const TafsirWordModal: React.FC<TafsirWordModalProps> = ({
                         </div>
                       </div>
                     )}
+
+                    {/* Qur'an Root Concordance & Diverse Morphological Forms */}
+                    {selectedMorph?.root && (
+                      <div className="pt-3 border-t border-[#E0E8E2] dark:border-[#21332B] space-y-2.5">
+                        {rootStatsLoading ? (
+                          <p className="inline-flex items-center gap-1.5 text-[11px] text-[#0F5132] dark:text-[#8AD1A8]">
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                            <span>{c.rootStatsLoading}</span>
+                          </p>
+                        ) : rootStats ? (
+                          <>
+                            <div className="flex flex-wrap items-baseline justify-between gap-2">
+                              <p className="text-xs font-semibold text-[#0F5132] dark:text-[#8AD1A8] tabular-nums">
+                                {c.rootOccurrences(
+                                  rootStats.totalOccurrences,
+                                  rootStats.ayahCount,
+                                  rootStats.formsCount
+                                )}
+                              </p>
+                              {onNavigateAyah && (
+                                <span className="text-[10px] text-[#5E6E66] dark:text-[#8FA097]">
+                                  {c.jumpHint}
+                                </span>
+                              )}
+                            </div>
+
+                            {rootStats.forms.length > 0 && (
+                              <div className="space-y-1.5">
+                                <p className="text-[11px] font-medium text-[#5E6E66] dark:text-[#8FA097]">
+                                  {c.morphFormsHeading}
+                                </p>
+                                <div className="divide-y divide-[#E4ECE6] dark:divide-[#21332B] rounded-xl border border-[#E0E8E2] dark:border-[#21332B] bg-white/80 dark:bg-[#0D1210]/70 px-3">
+                                  {(showAllForms ? rootStats.forms : rootStats.forms.slice(0, 6)).map(
+                                    (form, idx) => (
+                                      <div
+                                        key={`${form.lemma}-${form.pos}-${form.derivedTag ?? ''}-${idx}`}
+                                        className="py-2 flex flex-col gap-1.5"
+                                      >
+                                        <div className="flex items-center justify-between gap-2">
+                                          <div className="flex items-center gap-2.5 min-w-0">
+                                            <span
+                                              dir="rtl"
+                                              className="font-arabic text-xl text-[#17211C] dark:text-[#EEF2EE] leading-snug shrink-0"
+                                            >
+                                              {form.lemma}
+                                            </span>
+                                            <span className="text-[11px] text-[#5E6E66] dark:text-[#8FA097] truncate">
+                                              {formatMorphFormTag(form.pos, form.derivedTag, language)}
+                                            </span>
+                                          </div>
+                                          <span className="font-mono text-[11px] font-semibold text-[#0F5132] dark:text-[#8AD1A8] tabular-nums shrink-0">
+                                            {form.count}×
+                                          </span>
+                                        </div>
+                                        {form.sampleAyahs.length > 0 && (
+                                          <div className="flex flex-wrap gap-x-2.5 gap-y-1">
+                                            {form.sampleAyahs.slice(0, 5).map((refKey) => {
+                                              const parsed = parseAyahRefToken(refKey);
+                                              if (!parsed) return null;
+                                              return onNavigateAyah ? (
+                                                <button
+                                                  key={refKey}
+                                                  type="button"
+                                                  onClick={() => {
+                                                    onNavigateAyah(parsed.surah, parsed.ayah);
+                                                    onClose();
+                                                  }}
+                                                  className="font-mono text-[11px] tabular-nums text-[#0F5132] dark:text-[#8AD1A8] underline underline-offset-2 decoration-[#0F5132]/40 hover:decoration-[#0F5132] hover:text-[#0B3E26] dark:hover:text-[#B9E2CB] transition-colors cursor-pointer"
+                                                >
+                                                  {parsed.label}
+                                                </button>
+                                              ) : (
+                                                <span
+                                                  key={refKey}
+                                                  className="font-mono text-[11px] tabular-nums text-[#5E6E66] dark:text-[#8FA097]"
+                                                >
+                                                  {parsed.label}
+                                                </span>
+                                              );
+                                            })}
+                                          </div>
+                                        )}
+                                      </div>
+                                    )
+                                  )}
+                                </div>
+
+                                {rootStats.forms.length > 6 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setShowAllForms((v) => !v)}
+                                    className="text-[11px] font-semibold text-[#0F5132] dark:text-[#8AD1A8] hover:underline"
+                                  >
+                                    {showAllForms
+                                      ? c.showFewerForms
+                                      : c.showMoreForms(rootStats.forms.length - 6)}
+                                  </button>
+                                )}
+                              </div>
+                            )}
+                          </>
+                        ) : null}
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -729,26 +897,60 @@ export const TafsirWordModal: React.FC<TafsirWordModalProps> = ({
                   </div>
                 )}
 
-                {/* Related Topics from Quranpedia */}
+                {/* Related Topics from Quranpedia (Clickable Ayah References) */}
                 {morphology && morphology.topics.length > 0 && (
                   <div className="pt-4 border-t border-[#E3E9E4] dark:border-[#212C27] space-y-2">
-                    <p className="text-xs font-semibold text-[#17211C] dark:text-[#EEF2EE]">
-                      {c.topicsHeading}
-                    </p>
+                    <div className="flex items-baseline justify-between gap-2">
+                      <p className="text-xs font-semibold text-[#17211C] dark:text-[#EEF2EE]">
+                        {c.topicsHeading}
+                      </p>
+                      {onNavigateAyah && (
+                        <span className="text-[10px] text-[#5E6E66] dark:text-[#8FA097]">
+                          {c.jumpHint}
+                        </span>
+                      )}
+                    </div>
                     <div className="divide-y divide-[#ECEFEC] dark:divide-[#1E2823] text-xs">
-                      {morphology.topics.map((t) => (
-                        <div key={t.id || t.nameAr} className="py-2 flex flex-wrap items-center justify-between gap-2">
-                          <span dir="rtl" className="font-arabic text-lg text-[#0F5132] dark:text-[#8AD1A8]">
-                            {t.nameAr}
-                            {t.parentNameAr ? ` · ${t.parentNameAr}` : ''}
-                          </span>
-                          {t.ayahs && (
-                            <span className="font-mono text-[11px] text-[#5E6E66] dark:text-[#8FA097] tabular-nums">
-                              {t.ayahs}
+                      {morphology.topics.map((t) => {
+                        const links =
+                          Array.isArray(t.ayahLinks) && t.ayahLinks.length > 0
+                            ? t.ayahLinks
+                            : parseAyahRefList(t.ayahs, 10);
+                        return (
+                          <div key={t.id || t.nameAr} className="py-2.5 flex flex-col gap-1.5">
+                            <span dir="rtl" className="font-arabic text-lg text-[#0F5132] dark:text-[#8AD1A8] text-start">
+                              {t.nameAr}
+                              {t.parentNameAr ? ` · ${t.parentNameAr}` : ''}
                             </span>
-                          )}
-                        </div>
-                      ))}
+                            {links.length > 0 && (
+                              <div className="flex flex-wrap gap-x-2.5 gap-y-1">
+                                {links.map((link) =>
+                                  onNavigateAyah ? (
+                                    <button
+                                      key={`${t.id}-${link.label}`}
+                                      type="button"
+                                      onClick={() => {
+                                        onNavigateAyah(link.surah, link.ayah);
+                                        onClose();
+                                      }}
+                                      className="font-mono text-[11px] tabular-nums text-[#0F5132] dark:text-[#8AD1A8] underline underline-offset-2 decoration-[#0F5132]/40 hover:decoration-[#0F5132] hover:text-[#0B3E26] dark:hover:text-[#B9E2CB] transition-colors cursor-pointer"
+                                    >
+                                      {link.label}
+                                    </button>
+                                  ) : (
+                                    <span
+                                      key={`${t.id}-${link.label}`}
+                                      className="font-mono text-[11px] tabular-nums text-[#5E6E66] dark:text-[#8FA097]"
+                                    >
+                                      {link.label}
+                                    </span>
+                                  )
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
                     </div>
                   </div>
                 )}

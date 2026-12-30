@@ -32,11 +32,39 @@ export interface GharibBookMeaning {
   entries: { word: string; meaning: string }[];
 }
 
+export interface TopicAyahLink {
+  label: string;
+  surah: number;
+  ayah: number;
+}
+
 export interface AyahTopicRef {
   id: number;
   nameAr: string;
   parentNameAr?: string;
   ayahs: string;
+  ayahLinks: TopicAyahLink[];
+}
+
+export interface RootMorphForm {
+  lemma: string;
+  sampleWord: string;
+  pos: string;
+  derivedTag?: string;
+  count: number;
+  ayahCount: number;
+  sampleAyahs: string[];
+}
+
+export interface QuranRootStats {
+  root: string;
+  normalizedRoot: string;
+  totalOccurrences: number;
+  ayahCount: number;
+  formsCount: number;
+  forms: RootMorphForm[];
+  sampleAyahs: string[];
+  source: 'cache' | 'online';
 }
 
 export interface AyahMorphologyBundle {
@@ -46,7 +74,8 @@ export interface AyahMorphologyBundle {
   source: 'cache' | 'online' | 'unavailable';
 }
 
-const CACHE_PREFIX = 'iqraplus_morph_v1_';
+const CACHE_PREFIX = 'iqraplus_morph_v2_';
+const ROOT_CACHE_PREFIX = 'iqraplus_root_v1_';
 
 function cleanText(raw: unknown): string {
   if (typeof raw !== 'string') return '';
@@ -136,6 +165,95 @@ export function formatArabicRootSpaced(root: string | null): string {
   return cleaned.split('').join(' · ');
 }
 
+export function parseAyahRefToken(raw: string): TopicAyahLink | null {
+  const token = raw.trim();
+  if (!token) return null;
+  // Matches "1:1" or "19:44-45" or "19:44–45"
+  const match = token.match(/^(\d{1,3}):(\d{1,3})(?:\s*[-–]\s*(\d{1,3}))?$/);
+  if (!match) return null;
+  const surah = Number(match[1]);
+  const ayah = Number(match[2]);
+  const endAyah = match[3] ? Number(match[3]) : null;
+  if (!Number.isInteger(surah) || surah < 1 || surah > 114) return null;
+  if (!Number.isInteger(ayah) || ayah < 1 || ayah > 286) return null;
+  const label =
+    endAyah && Number.isInteger(endAyah) && endAyah > ayah
+      ? `${surah}:${ayah}–${endAyah}`
+      : `${surah}:${ayah}`;
+  return { label, surah, ayah };
+}
+
+export function parseAyahRefList(raw: string, limit = 12): TopicAyahLink[] {
+  if (!raw) return [];
+  const out: TopicAyahLink[] = [];
+  const seen = new Set<string>();
+  for (const part of raw.split(',')) {
+    const link = parseAyahRefToken(part);
+    if (!link) continue;
+    const key = `${link.surah}:${link.ayah}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(link);
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
+const CORPUS_POS_LABELS: Record<string, { id: string; en: string; ar: string }> = {
+  N: { id: 'Isim', en: 'Noun', ar: 'اسم' },
+  V: { id: 'Fi’il', en: 'Verb', ar: 'فعل' },
+  P: { id: 'Harf', en: 'Particle', ar: 'حرف' },
+  ADJ: { id: 'Shifat', en: 'Adj.', ar: 'صفة' },
+  ACT_PCPL: { id: 'Isim Fa’il', en: 'Active Participle', ar: 'اسم فاعل' },
+  PASS_PCPL: { id: 'Isim Maf’ul', en: 'Passive Participle', ar: 'اسم مفعول' },
+  VN: { id: 'Mashdar', en: 'Verbal Noun', ar: 'مصدر' },
+};
+
+export function formatMorphFormTag(
+  pos: string,
+  derivedTag: string | undefined,
+  lang: AppLanguage
+): string {
+  if (derivedTag) {
+    if (derivedTag.startsWith('VF:')) {
+      const formNum = derivedTag.slice(3);
+      return lang === 'ar'
+        ? `فعل (وزن ${formNum})`
+        : lang === 'en'
+          ? `Verb (Form ${formNum})`
+          : `Fi’il (Wazan ${formNum})`;
+    }
+    const label = CORPUS_POS_LABELS[derivedTag]?.[lang];
+    if (label) return label;
+  }
+  return CORPUS_POS_LABELS[pos]?.[lang] || pos;
+}
+
+export async function fetchRootStats(rawRoot: string): Promise<QuranRootStats | null> {
+  const trimmed = rawRoot.trim();
+  if (!trimmed) return null;
+  const cacheKey = `${ROOT_CACHE_PREFIX}${trimmed}`;
+
+  const cached = await idbGet<QuranRootStats>(cacheKey);
+  if (cached && typeof cached.totalOccurrences === 'number' && Array.isArray(cached.forms)) {
+    return { ...cached, source: 'cache' };
+  }
+
+  try {
+    const res = await fetch(`/api/quran/root-stats?root=${encodeURIComponent(trimmed)}`, {
+      signal: AbortSignal.timeout(22_000),
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as Omit<QuranRootStats, 'source'>;
+    if (!data || typeof data.totalOccurrences !== 'number') return null;
+    const result: QuranRootStats = { ...data, source: 'online' };
+    await idbSet(cacheKey, result);
+    return result;
+  } catch {
+    return null;
+  }
+}
+
 export async function fetchAyahMorphology(
   surahNumber: number,
   ayahNumber: number
@@ -218,11 +336,14 @@ export async function fetchAyahMorphology(
     for (const t of rawTopics.slice(0, 6)) {
       const nameAr = cleanText(t?.name_ar);
       if (!nameAr) continue;
+      const rawAyahs = cleanText(t?.ayahs);
+      const ayahLinks = parseAyahRefList(rawAyahs, 10);
       topics.push({
         id: Number(t?.id) || 0,
         nameAr,
         parentNameAr: cleanText(t?.parent?.name_ar) || undefined,
-        ayahs: cleanText(t?.ayahs).split(',').slice(0, 8).join(', '),
+        ayahs: ayahLinks.map((l) => l.label).join(', '),
+        ayahLinks,
       });
     }
 

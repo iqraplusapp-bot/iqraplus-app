@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { CheckCircle2, RotateCcw, Volume2, X, XCircle } from 'lucide-react';
 import { useApp } from '../contexts/AppContext';
 import type { AppLanguage } from '../lib/i18n';
-import { TAJWID_LEGEND } from '../lib/tajwid';
+import { TAJWID_LEGEND, WAQF_SIGNS } from '../lib/tajwid';
 import { playArabicWithFallback } from '../lib/qariAudio';
 
 type RuleKey = (typeof TAJWID_LEGEND)[number]['key'];
@@ -146,6 +146,7 @@ const COPY: Record<
     title: string;
     subtitle: string;
     tabGuide: string;
+    tabWaqf: string;
     tabDrill: string;
     lettersLabel: string;
     listen: string;
@@ -164,6 +165,7 @@ const COPY: Record<
     title: 'Panduan Tajwid & Latihan Cepat',
     subtitle: 'Klik warna tajwid di mushaf untuk mempelajari kaidah dan mencoba kuis singkat.',
     tabGuide: 'Kaidah Warna',
+    tabWaqf: 'Tanda Waqaf',
     tabDrill: 'Latihan 5 Soal',
     lettersLabel: 'Huruf kunci',
     listen: 'Dengar',
@@ -181,6 +183,7 @@ const COPY: Record<
     title: 'Tajwid Rule Guide & Quick Drill',
     subtitle: 'Tap any color rule to understand how it sounds and practice with a short quiz.',
     tabGuide: 'Color Rules',
+    tabWaqf: 'Waqf Marks',
     tabDrill: '5-Question Drill',
     lettersLabel: 'Key letters',
     listen: 'Listen',
@@ -198,6 +201,7 @@ const COPY: Record<
     title: 'دليل التجويد وتدريب سريع',
     subtitle: 'اختر أي لون تجويد لفهم القاعدة والاستماع للمثال والتدرب بسرعة.',
     tabGuide: 'القواعد الملونة',
+    tabWaqf: 'علامات الوقف',
     tabDrill: 'تدريب ٥ أسئلة',
     lettersLabel: 'الحروف المفتاحية',
     listen: 'استمع',
@@ -220,7 +224,7 @@ export const TajwidGuideModal: React.FC<{
 }> = ({ open, initialRule, onClose }) => {
   const { language } = useApp();
   const c = COPY[language];
-  const [tab, setTab] = useState<'guide' | 'drill'>('guide');
+  const [tab, setTab] = useState<'guide' | 'waqf' | 'drill'>('guide');
   const [selectedRule, setSelectedRule] = useState<RuleKey>(initialRule ?? 'ghunnah');
 
   // Drill state
@@ -282,6 +286,16 @@ export const TajwidGuideModal: React.FC<{
               }`}
             >
               {c.tabGuide}
+            </button>
+            <button
+              onClick={() => setTab('waqf')}
+              className={`px-3 py-1.5 rounded-lg transition-colors ${
+                tab === 'waqf'
+                  ? 'bg-white dark:bg-[#0D1210] text-[#0F5132] dark:text-[#7BC49A] shadow-xs'
+                  : 'text-[#5E6E66] dark:text-[#8FA097]'
+              }`}
+            >
+              {c.tabWaqf}
             </button>
             <button
               onClick={() => setTab('drill')}
@@ -369,6 +383,33 @@ export const TajwidGuideModal: React.FC<{
               </div>
               <p className="text-[11px] text-[#5E6E66] dark:text-[#8FA097]">{c.note}</p>
             </>
+          ) : tab === 'waqf' ? (
+            <div className="space-y-3">
+              <div className="grid sm:grid-cols-2 gap-2.5">
+                {WAQF_SIGNS.map((w) => (
+                  <div
+                    key={w.key}
+                    className="rounded-2xl border border-[#DCE3DD] dark:border-[#24302A] bg-[#FAFBF9] dark:bg-[#0F1512] p-4 flex items-start gap-3"
+                  >
+                    <span
+                      className={`inline-flex items-center justify-center min-w-[2.5rem] h-10 px-2 rounded-xl font-arabic text-xl font-bold shrink-0 ${w.cssClass}`}
+                      style={{ marginInline: 0, verticalAlign: 'middle', fontSize: '1.15rem' }}
+                    >
+                      {w.symbol}
+                    </span>
+                    <div className="min-w-0 space-y-1">
+                      <p className="text-sm font-semibold text-[#17211C] dark:text-[#EEF2EE]">
+                        {w.name[language]}
+                      </p>
+                      <p className="text-xs text-[#4F5E56] dark:text-[#B0BFB7] leading-relaxed">
+                        {w.meaning[language]}
+                      </p>
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <p className="text-[11px] text-[#5E6E66] dark:text-[#8FA097]">{c.note}</p>
+            </div>
           ) : !done ? (
             <div className="rounded-2xl border border-[#DCE3DD] dark:border-[#24302A] bg-[#FAFBF9] dark:bg-[#0F1512] p-5 space-y-4">
               <div className="flex items-center justify-between text-xs text-[#5E6E66] dark:text-[#8FA097]">
