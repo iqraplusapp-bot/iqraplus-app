@@ -32,8 +32,21 @@ export interface NabrStatusEvent {
 
 export type NabrEvent = NabrResultEvent | NabrStatusEvent;
 
+export type NabrConnectionStatus = 'connecting' | 'connected' | 'reconnecting' | 'disconnected';
+
+export class NabrClientError extends Error {
+  code: string;
+  constructor(message: string, code: string) {
+    super(message);
+    this.name = 'NabrClientError';
+    this.code = code;
+  }
+}
+
 export interface NabrSessionOptions {
   idToken: string;
+  /** Used to refresh the Firebase ID token before a reconnect attempt. */
+  getIdToken?: () => Promise<string>;
   surahNumber: number;
   ayahNumber: number;
   wordIndex?: number;
@@ -43,10 +56,13 @@ export interface NabrSessionOptions {
   onEvent: (ev: NabrEvent) => void;
   onError: (message: string, code?: string) => void;
   onClose?: () => void;
+  onStatus?: (status: NabrConnectionStatus) => void;
 }
 
 const TARGET_SAMPLE_RATE = 16000;
 const CHUNK_SAMPLES = 3200; // 200 ms at 16 kHz
+const MAX_RECONNECT_ATTEMPTS = 3;
+const RECONNECT_BASE_DELAY_MS = 800;
 
 function downsampleFloat32(input: Float32Array, fromRate: number, toRate: number): Float32Array {
   if (fromRate === toRate) return input;
@@ -97,6 +113,30 @@ function encodeWavMono16(samples: Float32Array, sampleRate = TARGET_SAMPLE_RATE)
   return buffer;
 }
 
+function mapMicrophoneError(err: unknown): NabrClientError {
+  const name = err instanceof DOMException ? err.name : '';
+  if (name === 'NotAllowedError' || name === 'PermissionDeniedError' || name === 'SecurityError') {
+    return new NabrClientError(
+      'Izin mikrofon ditolak atau belum diberikan. Izinkan akses mikrofon di browser lalu coba lagi.',
+      'mic_permission_denied'
+    );
+  }
+  if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+    return new NabrClientError('Mikrofon tidak ditemukan pada perangkat ini.', 'mic_not_found');
+  }
+  if (name === 'NotReadableError' || name === 'TrackStartError') {
+    return new NabrClientError(
+      'Mikrofon sedang digunakan aplikasi lain atau tidak dapat diakses.',
+      'mic_unavailable'
+    );
+  }
+  return new NabrClientError('Gagal mengakses mikrofon untuk sesi Nabr.', 'mic_error');
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => window.setTimeout(resolve, ms));
+}
+
 export async function checkNabrConfigured(): Promise<boolean> {
   try {
     const res = await fetch('/api/nabr/status');
@@ -116,63 +156,15 @@ export class NabrLiveSession {
   private keepAliveTimer: number | null = null;
   private pcmBuffer: number[] = [];
   private closed = false;
+  private opts: NabrSessionOptions | null = null;
+  private reconnectAttempts = 0;
 
   async start(opts: NabrSessionOptions): Promise<void> {
-    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = `${proto}//${window.location.host}/api/nabr/ws`;
+    this.opts = opts;
+    this.closed = false;
+    this.reconnectAttempts = 0;
 
-    const ws = new WebSocket(wsUrl);
-    ws.binaryType = 'arraybuffer';
-    this.ws = ws;
-
-    await new Promise<void>((resolve, reject) => {
-      const onOpen = () => {
-        cleanupListeners();
-        resolve();
-      };
-      const onErr = () => {
-        cleanupListeners();
-        reject(new Error('Gagal membuka koneksi WebSocket ke server Nabr proxy.'));
-      };
-      const cleanupListeners = () => {
-        ws.removeEventListener('open', onOpen);
-        ws.removeEventListener('error', onErr);
-      };
-      ws.addEventListener('open', onOpen);
-      ws.addEventListener('error', onErr);
-    });
-
-    ws.onmessage = (ev) => {
-      if (typeof ev.data !== 'string') return;
-      try {
-        const parsed = JSON.parse(ev.data) as NabrEvent;
-        if (parsed.event === 'QRC_ERROR') {
-          opts.onError(parsed.message ?? 'Terjadi kesalahan pada sesi Nabr.', parsed.code);
-          return;
-        }
-        opts.onEvent(parsed);
-      } catch {
-        // ignore invalid event JSON
-      }
-    };
-
-    ws.onclose = () => {
-      this.stop();
-      opts.onClose?.();
-    };
-
-    ws.send(
-      JSON.stringify({
-        method: 'START_TILAWA_SESSION',
-        idToken: opts.idToken,
-        chapter_index: opts.surahNumber,
-        verse_index: opts.ayahNumber,
-        word_index: opts.wordIndex ?? 1,
-        hafz_level: opts.hafzLevel ?? 1,
-        tajweed_level: opts.tajweedLevel ?? 2,
-        lang: opts.lang,
-      })
-    );
+    await this.connectSocket(opts.idToken);
 
     this.keepAliveTimer = window.setInterval(() => {
       if (this.ws && this.ws.readyState === WebSocket.OPEN) {
@@ -181,11 +173,27 @@ export class NabrLiveSession {
     }, 5000);
 
     // Capture microphone & stream 200 ms 16 kHz mono WAV chunks
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    let stream: MediaStream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch (err) {
+      this.stop();
+      throw mapMicrophoneError(err);
+    }
     this.stream = stream;
 
-    const audioCtx = new AudioContext();
+    let audioCtx: AudioContext;
+    try {
+      audioCtx = new AudioContext();
+    } catch {
+      this.stop();
+      throw new NabrClientError('Audio browser tidak dapat diinisialisasi pada perangkat ini.', 'audio_context_failed');
+    }
     this.audioCtx = audioCtx;
+    if (audioCtx.state === 'suspended') {
+      audioCtx.resume().catch(() => {});
+    }
+
     const source = audioCtx.createMediaStreamSource(stream);
     const processor = audioCtx.createScriptProcessor(4096, 1, 1);
     this.processor = processor;
@@ -208,6 +216,108 @@ export class NabrLiveSession {
     processor.connect(audioCtx.destination);
   }
 
+  private buildStartMessage(token: string): string {
+    const opts = this.opts!;
+    return JSON.stringify({
+      method: 'START_TILAWA_SESSION',
+      idToken: token,
+      chapter_index: opts.surahNumber,
+      verse_index: opts.ayahNumber,
+      word_index: opts.wordIndex ?? 1,
+      hafz_level: opts.hafzLevel ?? 1,
+      tajweed_level: opts.tajweedLevel ?? 2,
+      lang: opts.lang,
+    });
+  }
+
+  private async connectSocket(token: string): Promise<void> {
+    const opts = this.opts!;
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const wsUrl = `${proto}//${window.location.host}/api/nabr/ws`;
+
+    const ws = new WebSocket(wsUrl);
+    ws.binaryType = 'arraybuffer';
+    this.ws = ws;
+
+    await new Promise<void>((resolve, reject) => {
+      const onOpen = () => {
+        cleanupListeners();
+        resolve();
+      };
+      const onErr = () => {
+        cleanupListeners();
+        reject(new NabrClientError('Gagal membuka koneksi WebSocket ke server Nabr proxy.', 'ws_connect_failed'));
+      };
+      const cleanupListeners = () => {
+        ws.removeEventListener('open', onOpen);
+        ws.removeEventListener('error', onErr);
+      };
+      ws.addEventListener('open', onOpen);
+      ws.addEventListener('error', onErr);
+    });
+
+    opts.onStatus?.('connected');
+
+    ws.onmessage = (ev) => {
+      if (typeof ev.data !== 'string') return;
+      let parsed: NabrEvent;
+      try {
+        parsed = JSON.parse(ev.data) as NabrEvent;
+      } catch {
+        return;
+      }
+      if (parsed.event === 'QRC_ERROR') {
+        const errEvent = parsed as NabrStatusEvent;
+        opts.onError(
+          errEvent.message ?? 'Terjadi kesalahan pada sesi Nabr.',
+          errEvent.code
+        );
+        return;
+      }
+      if (parsed.event === 'TILAWA_SESSION_STARTED' || parsed.event === 'TILAWA_RESULT') {
+        this.reconnectAttempts = 0;
+      }
+      opts.onEvent(parsed);
+      if (parsed.event === 'TILAWA_SESSION_ENDED') {
+        this.stop();
+      }
+    };
+
+    ws.onclose = () => {
+      if (this.closed || this.ws !== ws) return;
+      void this.handleUnexpectedClose();
+    };
+
+    ws.send(this.buildStartMessage(token));
+  }
+
+  private async handleUnexpectedClose(): Promise<void> {
+    const opts = this.opts;
+    if (!opts || this.closed) return;
+
+    if (this.reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
+      opts.onError(
+        'Koneksi ke server Nabr terputus dan tidak dapat dipulihkan. Periksa jaringan lalu mulai ulang sesi.',
+        'connection_lost'
+      );
+      this.stop();
+      return;
+    }
+
+    this.reconnectAttempts += 1;
+    opts.onStatus?.('reconnecting');
+    await sleep(RECONNECT_BASE_DELAY_MS * 2 ** (this.reconnectAttempts - 1));
+    if (this.closed) return;
+
+    try {
+      const token = opts.getIdToken ? await opts.getIdToken() : opts.idToken;
+      await this.connectSocket(token);
+    } catch {
+      void this.handleUnexpectedClose();
+    }
+  }
+
+  /** Marks that a recording session is being torn down by the user or after an error. */
   stop(): void {
     if (this.closed) return;
     this.closed = true;
@@ -228,10 +338,16 @@ export class NabrLiveSession {
       this.stream.getTracks().forEach((t) => t.stop());
       this.stream = null;
     }
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      this.ws.close();
+    if (this.ws) {
+      this.ws.onclose = null;
+      this.ws.onmessage = null;
+      if (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING) {
+        this.ws.close();
+      }
+      this.ws = null;
     }
-    this.ws = null;
     this.pcmBuffer = [];
+    this.opts?.onStatus?.('disconnected');
+    this.opts?.onClose?.();
   }
 }

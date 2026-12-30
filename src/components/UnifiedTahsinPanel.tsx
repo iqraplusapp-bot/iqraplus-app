@@ -82,7 +82,7 @@ export const UnifiedTahsinPanel: React.FC<UnifiedTahsinPanelProps> = ({
   onEngineResult,
   onNabrWordStatuses,
 }) => {
-  const { isPro, language } = useApp();
+  const { isPro, adminProAccess, language } = useApp();
   const [selectedEngine, setSelectedEngine] = useState<'quranlab' | 'nabr'>(
     isPro ? 'nabr' : 'quranlab'
   );
@@ -113,14 +113,22 @@ export const UnifiedTahsinPanel: React.FC<UnifiedTahsinPanelProps> = ({
   return (
     <div className="space-y-2.5">
       <div className="flex flex-wrap items-center justify-between gap-2 px-1">
-        <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#4F5E56] dark:text-[#9FB0A7]">
-          {isPro ? (
-            <Crown className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
-          ) : (
-            <ShieldCheck className="w-3.5 h-3.5 text-[#0F5132] dark:text-[#7BC49A]" />
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#4F5E56] dark:text-[#9FB0A7]">
+            {isPro ? (
+              <Crown className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+            ) : (
+              <ShieldCheck className="w-3.5 h-3.5 text-[#0F5132] dark:text-[#7BC49A]" />
+            )}
+            <span>{tierHint}</span>
+          </span>
+          {adminProAccess && (
+            <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/70 dark:bg-emerald-950/30 px-2 py-0.5 text-[10px] font-semibold text-emerald-800 dark:text-emerald-300">
+              <ShieldCheck className="w-3 h-3" />
+              <span>Pro Testing Access: Active</span>
+            </span>
           )}
-          <span>{tierHint}</span>
-        </span>
+        </div>
 
         <div className="flex items-center gap-2">
           {!isPro && (

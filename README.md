@@ -58,10 +58,15 @@ Platform PWA pembelajaran Al-Qur'an interaktif berbahasa Indonesia (mendukung Ba
 ├── firebase-blueprint.json         # Skema Firestore blueprint
 ├── firestore.rules                 # Security rules Firestore
 ├── metadata.json                   # Metadata & izin perangkat aplikasi
+├── api/index.ts                    # Vercel Function entry (Express app + proxy Nabr WS)
 ├── server/
+│   ├── app.ts                      # Router Express: /api/ai/*, /api/entitlement, /api/admin/*
+│   ├── dev.ts                      # Entry server lokal (Vite middleware + Express)
+│   ├── nabrProxy.ts                # Bridge WebSocket Nabr + verifikasi entitlement Pro
+│   ├── entitlements.ts             # Entitlement server: admin_pro_access, tier, diagnostik Nabr
 │   ├── openrouter.ts               # Klien server-side OpenRouter Free (timeout, 429, JSON parser)
 │   └── islamicRag.ts               # Retriever RAG Islami (Quran Foundation, Kemenag, Kalimat, Islamic.app)
-├── server.ts                       # Server Express + proxy Nabr WS + route /api/ai/*
+├── vercel.json                     # Build Vite statis + rewrite /api/* ke Vercel Function
 ├── vite.config.ts                  # Konfigurasi Vite & PWA Workbox
 ├── public/                         # Ikon PWA dan aset statis
 ├── tests/
@@ -107,7 +112,9 @@ Salin `.env.example` ke `.env.local` (untuk pengembangan lokal) atau atur melalu
 | `GEMINI_API_KEY` | Server / Secrets | Legacy, hanya digunakan oleh `POST /api/ai/tts` (browser otomatis fallback ke `speechSynthesis` jika tidak tersedia). |
 | `VITE_QURANLAB_KEY` | `.env.local` / Build env | Web SDK key Quran Lab berawalan `qlk_v1_...` (dikunci ke origin HTTPS). Jangan gunakan setup token (`qls_v1_...`) atau assistant token (`qla_v1_...`). |
 | `NABR_API_KEY` | Server / Secrets | Kunci API server-side untuk proxy WebSocket Nabr Pro (`/api/nabr/ws`). Tidak pernah diekspos ke browser. |
-| `NABR_WS_URL` | Server / Secrets | Opsional. Default: `wss://api.qurani.ai/v2`. |
+| `NABR_WS_URL` | Server / Secrets | Opsional. Default: `wss://api.qurani.ai/v2`. Protokol `http(s)` dinormalisasi ke `ws(s)`. |
+| `ADMIN_UIDS` | Server / Secrets | Wajib untuk akses uji Pro admin. Daftar UID Firebase dipisah koma yang menerima entitlement `admin_pro_access`. Tidak disimpan di Firestore dan tidak pernah dibaca dari klien. |
+| `ADMIN_EMAILS` | Server / Secrets | Opsional. Daftar email dipisah koma; hanya berlaku bila ID token terverifikasi Firebase menyatakan email tersebut `email_verified: true`. |
 | `APP_URL` | Server / Hosting | URL publik aplikasi saat di-deploy. |
 
 > Jangan pernah meng-commit `.env.local`, API key, maupun token setup ke repository.
@@ -156,8 +163,10 @@ Untuk menguji klip sampel TajweedFormer tanpa mikrofon, buka URL HTTPS yang terd
 |---|---|---|
 | `GET` | `/api/health` | Status kesehatan server (`iqra+`). |
 | `GET` | `/api/ai/status` | Status konfigurasi OpenRouter Free, RAG, dan legacy TTS (boolean saja, tanpa secret). |
-| `GET` | `/api/nabr/status` | Status konfigurasi proxy Nabr (`configured`, `protocol: "wss-msgpack-v2"`). |
-| `WS` | `/api/nabr/ws` | Bridge WebSocket audio WAV ↔ MessagePack Nabr (memerlukan Firebase ID token & `subscriptionTier: "pro"`). |
+| `GET` | `/api/entitlement` | Entitlement Pro hasil verifikasi server untuk akun yang sedang masuk (Bearer Firebase ID token): `subscriptionTier`, `adminProAccess`, `proAccess`, `proAccessSource`. |
+| `GET` | `/api/admin/nabr-diagnostics` | Diagnostik Nabr khusus administrator terverifikasi (boolean saja, tanpa secret). Non-admin mendapat `403`. |
+| `GET` | `/api/nabr/status` | Status konfigurasi proxy Nabr (`configured`, `protocol: \"wss-msgpack-v2\"`). |
+| `WS` | `/api/nabr/ws` | Bridge WebSocket audio WAV ↔ MessagePack Nabr (memerlukan Firebase ID token dengan `subscriptionTier: \"pro\"` atau entitlement `admin_pro_access`). |
 | `POST` | `/api/ai/tutor` | Penjelasan pedagogis hasil `tajweedEngine.ts` melalui OpenRouter Free (patuh NPL-1.3). |
 | `POST` | `/api/ai/tafhim` | Penjelasan kosakata, akar kata, hikmah, dan aksi harian ayat (OpenRouter Free). |
 | `POST` | `/api/ai/hadith-explain` | Penjelasan singkat hikmah hadits (OpenRouter Free). |
@@ -171,14 +180,15 @@ Untuk menguji klip sampel TajweedFormer tanpa mikrofon, buka URL HTTPS yang terd
 - **OpenRouter Free:** Tambahkan `OPENROUTER_API_KEY` pada **Settings > Secrets** atau environment server untuk mengaktifkan `/api/ai/ustadz`, `/api/ai/tutor`, `/api/ai/tafhim`, dan `/api/ai/hadith-explain`.
 - **Kalimat.dev / Islamic.app (Opsional):** Tambahkan `KALIMAT_API_KEY` atau `ISLAMIC_APP_API_URL` (HTTPS) untuk memperkaya rujukan RAG AI Ustadz. Pencarian Quran Foundation & Tafsir Kemenag RI bekerja otomatis tanpa kunci API.
 - **TTS Arab:** `openrouter/free` hanya mendukung teks; karena itu `POST /api/ai/tts` dipertahankan pada legacy Gemini dengan fallback otomatis ke Web Speech API (`speechSynthesis`) di browser.
-- **Akun Pro Nabr:** Set field `subscriptionTier: "pro"` pada dokumen `users/{uid}` melalui Firebase Console atau backend tepercaya (klien tidak dapat mengubah field ini).
+- **Akun Pro Nabr:** Set field `subscriptionTier: \"pro\"` pada dokumen `users/{uid}` melalui Firebase Console atau backend tepercaya (klien tidak dapat mengubah field ini).
+- **Akses Uji Pro Admin (`admin_pro_access`):** Tambahkan UID Firebase administrator ke `ADMIN_UIDS` (atau email terverifikasi ke `ADMIN_EMAILS`) pada environment server. Server memverifikasi Firebase ID token lalu menghitung entitlement ini secara dinamis; tidak ada field baru di Firestore dan tidak ada bypass yang bisa diaktifkan dari browser. Jika daftar kosong, tidak ada yang menerima akses admin (fail closed).
 - **Quran Lab SDK:** Pastikan origin domain produksi terdaftar pada web key (`qlk_v1_...`) dan `VITE_QURANLAB_KEY` diset pada environment build produksi.
-- **Kompatibilitas Vercel:** Seluruh endpoint REST `/api/ai/*` bersifat stateless dan siap dijalankan di serverless function, namun proxy WebSocket stateful `WS /api/nabr/ws` memerlukan host Node.js persisten (mis. Cloud Run, Railway, atau Render).
+- **Kompatibilitas Vercel:** `vercel.json` membangun SPA statis (`vite build` → `dist`) dan mengarahkan seluruh `/api/*` (termasuk upgrade WebSocket `/api/nabr/ws`) ke satu Vercel Function `api/index.ts` (Express + `ws`). WebSocket pada Vercel Functions memerlukan Fluid compute dan koneksi ditutup saat function mencapai durasi maksimum; klien Nabr otomatis menyambung ulang dengan backoff (maks. 3 percobaan berurutan) dan menyegarkan ID token.
 
 ---
 
 ## Catatan Kepatuhan & Keamanan
 
 - **Quran Lab (NPL-1.3):** Baca `AGENTS.md` sebelum mengubah integrasi Quran Lab SDK. Model berjalan di perangkat pengguna, fitur TajweedFormer tetap gratis, dan penilaian otomatis bukan hukum/fatwa agama.
-- **Keamanan Secret:** Semua secret server (`OPENROUTER_API_KEY`, `KALIMAT_API_KEY`, `ISLAMIC_APP_API_KEY`, `GEMINI_API_KEY`, `NABR_API_KEY`) hanya diakses di server (`server.ts`, `server/openrouter.ts`, `server/islamicRag.ts`). Nilai token setup (`qls_v1_...`) dan asisten (`qla_v1_...`) tidak boleh masuk ke kode sumber atau bundle build klien.
+- **Keamanan Secret:** Semua secret server (`OPENROUTER_API_KEY`, `KALIMAT_API_KEY`, `ISLAMIC_APP_API_KEY`, `GEMINI_API_KEY`, `NABR_API_KEY`) hanya diakses di server (`server/`, `api/index.ts`). Nilai token setup (`qls_v1_...`) dan asisten (`qla_v1_...`) tidak boleh masuk ke kode sumber atau bundle build klien.
 - **Izin Browser:** Aplikasi memerlukan izin `microphone` (rekaman bacaan & Tahsin) dan `geolocation` (jadwal sholat akurat).
