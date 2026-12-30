@@ -1,12 +1,33 @@
 import type { EngineResult } from './tajweedEngine';
-import type { NabrWordHighlightState } from '../components/NabrTahsinPanel';
+import type { NabrWordHighlightState } from './nabrTracker';
+import { isStandaloneWaqfToken, splitWordAndWaqf } from './tajwid';
 
-export type MushafWordHighlight = 'none' | 'confirmed' | 'pending' | 'review';
+/**
+ * Maps the whitespace tokens of an ayah to 0-based Quranic word ordinals.
+ * Waqf-only glyph tokens get -1 so they never shift Nabr's word numbering.
+ */
+export function buildQuranWordOrdinals(tokens: readonly string[]): number[] {
+  let next = 0;
+  return tokens.map((tok) => {
+    if (isStandaloneWaqfToken(tok)) return -1;
+    const { base } = splitWordAndWaqf(tok);
+    if (!base) return -1;
+    return next++;
+  });
+}
+
+export type MushafWordHighlight =
+  | 'none'
+  | 'confirmed'
+  | 'pending'
+  | 'incorrect'
+  | 'skipped'
+  | 'review';
 
 /**
  * Pure mapper converting authoritative engine outputs onto mushaf word badges.
  * - Quran Lab TajweedFormer: post-take EngineResult flags keyed by 0-based word index.
- * - Nabr Pro Live: TILAWA_RESULT events keyed by 1-based `${verse}:${word}`.
+ * - Nabr Live (Pro): TILAWA_RESULT word ids `surah:ayah:word` (1-based), see nabrTracker.ts.
  * Never uses LLM outputs or decoded-text diffs.
  */
 export function getEngineFlaggedWordMap(result: EngineResult | null): Map<number, string[]> {
@@ -41,23 +62,30 @@ export function getEngineFlaggedWordMap(result: EngineResult | null): Map<number
 export function getWordHighlightStatus(opts: {
   surahNumber: number;
   ayahNumber: number;
-  wordIndex: number; // 0-based index within ayah
+  /** 0-based index among the ayah's Quranic words (waqf-only glyphs excluded). */
+  wordIndex: number;
   engineResult: EngineResult | null;
   engineRef: { surahNumber: number; ayahNumber: number } | null;
   nabrState: NabrWordHighlightState | null;
-}): { status: MushafWordHighlight; reason?: string } {
+}): { status: MushafWordHighlight; reason?: string; active: boolean } {
   const { surahNumber, ayahNumber, wordIndex, engineResult, engineRef, nabrState } = opts;
 
-  if (nabrState && nabrState.surahNumber === surahNumber) {
-    const key = `${ayahNumber}:${wordIndex + 1}`;
-    if (nabrState.substitutedKeys.includes(key)) {
-      return { status: 'review', reason: 'Nabr' };
+  if (nabrState) {
+    // Stable word id: surah:ayah:word, all 1-based (matches Nabr QRCWord and the Hafs word-by-word edition).
+    const key = `${surahNumber}:${ayahNumber}:${wordIndex + 1}`;
+    const active = nabrState.activeKey === key;
+    if (nabrState.skippedKeys.has(key)) {
+      return { status: 'skipped', active };
     }
-    if (nabrState.pendingKeys.includes(key)) {
-      return { status: 'pending', reason: 'Nabr' };
+    if (nabrState.incorrectKeys.has(key)) {
+      const firstMistake = nabrState.mistakesByKey.get(key)?.[0];
+      return { status: 'incorrect', reason: firstMistake?.message || 'Nabr', active };
     }
-    if (nabrState.confirmedKeys.includes(key)) {
-      return { status: 'confirmed', reason: 'Nabr' };
+    if (nabrState.confirmedKeys.has(key)) {
+      return { status: 'confirmed', active };
+    }
+    if (nabrState.pendingKeys.has(key) || active) {
+      return { status: 'pending', active };
     }
   }
 
@@ -69,11 +97,11 @@ export function getWordHighlightStatus(opts: {
   ) {
     const flagged = getEngineFlaggedWordMap(engineResult).get(wordIndex);
     if (flagged && flagged.length > 0) {
-      return { status: 'review', reason: flagged.join(', ') };
+      return { status: 'review', reason: flagged.join(', '), active: false };
     }
   }
 
-  return { status: 'none' };
+  return { status: 'none', active: false };
 }
 
 export function countEngineFlags(result: EngineResult | null): number {

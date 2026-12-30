@@ -23,7 +23,7 @@ import type { AyahData } from '../data/quranOffline';
 import type { EngineResult } from '../lib/tajweedEngine';
 import { formatAyahMarker, isStandaloneWaqfToken, splitWordAndWaqf, toArabicDigits } from '../lib/tajwid';
 import { WaqfBadges } from './WaqfGlyph';
-import { countEngineFlags, getWordHighlightStatus, type MushafWordHighlight } from '../lib/wordHighlight';
+import { buildQuranWordOrdinals, countEngineFlags, getWordHighlightStatus, type MushafWordHighlight } from '../lib/wordHighlight';
 import type { NabrWordHighlightState } from './NabrTahsinPanel';
 import { UnifiedTahsinPanel } from './UnifiedTahsinPanel';
 import { clearMediaSession, playArabicWithFallback, updateMediaSession } from '../lib/qariAudio';
@@ -45,10 +45,14 @@ interface StageAyah {
 
 const HIGHLIGHT_CLASS: Record<MushafWordHighlight, string> = {
   none: 'text-[#17211C] dark:text-[#EEF2EE] hover:bg-black/[0.04] dark:hover:bg-white/[0.05]',
-  pending: 'bg-[#E8F1EC] dark:bg-[#173024] ring-2 ring-[#0F5132] dark:ring-[#7BC49A]',
+  pending: 'bg-sky-100 dark:bg-sky-900/60 text-sky-950 dark:text-sky-50 ring-2 ring-sky-500 dark:ring-sky-400',
   confirmed: 'bg-emerald-100 dark:bg-emerald-900/55 text-emerald-900 dark:text-emerald-200',
+  incorrect:
+    'bg-rose-100 dark:bg-rose-900/50 text-rose-900 dark:text-rose-200 underline decoration-wavy decoration-rose-500 underline-offset-4',
+  skipped:
+    'bg-orange-100 dark:bg-orange-900/50 text-orange-900 dark:text-orange-200 underline decoration-dotted decoration-orange-500 underline-offset-4',
   review:
-    'bg-amber-100 dark:bg-amber-900/50 text-amber-900 dark:text-amber-200 underline decoration-wavy decoration-rose-500 underline-offset-4',
+    'bg-amber-100 dark:bg-amber-900/50 text-amber-900 dark:text-amber-200 underline decoration-wavy decoration-amber-500 underline-offset-4',
 };
 
 function shuffleWords(words: string[]): { id: number; word: string }[] {
@@ -530,7 +534,7 @@ export const TahfidzView: React.FC = () => {
       isPro && nabrState ? 'nabr' : engineResult ? 'quranlab' : 'manual';
     const flagCount =
       activeSource === 'nabr' && nabrState
-        ? nabrState.substitutedKeys.length
+        ? nabrState.mistakes.length + nabrState.skippedKeys.size
         : countEngineFlags(engineResult);
     const res = await submitRecitationForReview({
       classId: targetClassId,
@@ -549,10 +553,10 @@ export const TahfidzView: React.FC = () => {
 
   const highlightStats = useMemo(() => {
     const nabrActive = nabrState && nabrState.surahNumber === engineSurahNum;
-    const confirmed = nabrActive ? nabrState.confirmedKeys.length : 0;
-    const pending = nabrActive ? nabrState.pendingKeys.length : 0;
+    const confirmed = nabrActive ? nabrState.confirmedKeys.size : 0;
+    const pending = nabrActive ? nabrState.pendingKeys.size : 0;
     const review = nabrActive
-      ? nabrState.substitutedKeys.length
+      ? nabrState.incorrectKeys.size + nabrState.skippedKeys.size
       : countEngineFlags(engineResult);
     return { confirmed, pending, review, engineActive: Boolean(nabrActive || engineResult) };
   }, [nabrState, engineSurahNum, engineResult]);
@@ -1126,6 +1130,7 @@ export const TahfidzView: React.FC = () => {
                     const words = stripLeadingBismillah(grp.arabic, grp.surahNumber, grp.number)
                       .split(/\s+/)
                       .filter(Boolean);
+                    const wordOrdinals = buildQuranWordOrdinals(words);
                     return (
                       <React.Fragment key={`${grp.surahNumber}-${grp.number}`}>
                         {showSurahBanner && (
@@ -1160,7 +1165,7 @@ export const TahfidzView: React.FC = () => {
                             const hl = getWordHighlightStatus({
                               surahNumber: grp.surahNumber,
                               ayahNumber: grp.number,
-                              wordIndex: wIdx,
+                              wordIndex: wordOrdinals[wIdx] ?? -1,
                               engineResult,
                               engineRef,
                               nabrState,
@@ -1186,7 +1191,9 @@ export const TahfidzView: React.FC = () => {
                                     });
                                     speakWord(cleanWord);
                                   }}
-                                  className={`px-2 py-0.5 mx-0.5 my-1 rounded-xl transition-all cursor-pointer inline-block ${HIGHLIGHT_CLASS[hl.status]}`}
+                                  className={`px-2 py-0.5 mx-0.5 my-1 rounded-xl transition-all cursor-pointer inline-block ${
+                                    HIGHLIGHT_CLASS[hl.status]
+                                  } ${hl.active ? 'nabr-active-word' : ''}`}
                                 >
                                   <span className={revealed ? '' : 'blur-md select-none opacity-45'}>
                                     {cleanWord}
