@@ -1220,6 +1220,7 @@ export const TadarusView: React.FC = () => {
     if (!resumeAutoPlay) {
       stopQariPlayback();
     }
+    tilawaPanelRef.current?.stop();
     fetchSurahAyahs(selectedSurah).then((res) => {
       if (!active) return;
       setAyahs(res.ayahs);
@@ -4552,6 +4553,7 @@ export const TadarusView: React.FC = () => {
                     ref={tilawaPanelRef}
                     surahNumber={activeDockSurahNum}
                     ayahNumber={activeDockAyahNum}
+                    toAyahNumber={studioMode === 'focus' ? activeDockAyahNum : undefined}
                     contextLabel="Tadarus"
                     onWordStatuses={handleTilawaStatuses}
                     onOrchestratorSnapshot={(snap) => setTilawaTutorSnap(snap)}
