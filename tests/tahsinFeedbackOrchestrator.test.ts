@@ -480,6 +480,18 @@ async function run() {
       getExampleAudioUrls: () => [],
     });
     assert.equal(emptyEvents.length, 0);
+
+    // Manually ending a clean take with confirmed words emits a confirmed 'clean' event for Gemini Ustadz review
+    const endedCleanEvents = buildAssessmentEventsFromNabrState({
+      state: { ...nabrSample, mistakes: [], skippedKeys: new Set(), incorrectKeys: new Set() },
+      sessionId: 's_test',
+      getExampleAudioUrls: () => [],
+      sessionEnded: true,
+    });
+    assert.equal(endedCleanEvents.length, 1);
+    assert.equal(endedCleanEvents[0].source, 'nabr');
+    assert.equal(endedCleanEvents[0].rule, 'clean');
+    assert.equal(endedCleanEvents[0].certainty, 'confirmed');
   });
 
   console.log(`\n${passed} / ${passed} orchestrator tests passed.`);

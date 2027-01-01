@@ -404,8 +404,17 @@ export function buildAssessmentEventsFromNabrState(params: {
   resolveWordLabel?: (surahNumber: number, ayahNumber: number, zeroBasedWordIndex: number) => string | null;
   nowMs?: number;
   getExampleAudioUrls?: (surahNumber: number, ayahNumber: number) => string[];
+  /** True when the learner ended the take manually so clean partial reads still receive a Gemini tutor review. */
+  sessionEnded?: boolean;
 }): NormalizedAssessmentEvent[] {
-  const { state, sessionId, resolveWordLabel, nowMs = Date.now(), getExampleAudioUrls } = params;
+  const {
+    state,
+    sessionId,
+    resolveWordLabel,
+    nowMs = Date.now(),
+    getExampleAudioUrls,
+    sessionEnded = false,
+  } = params;
   const audioFor = (s: number, a: number) =>
     getExampleAudioUrls
       ? getExampleAudioUrls(s, a)
@@ -483,13 +492,19 @@ export function buildAssessmentEventsFromNabrState(params: {
     });
   }
 
-  if (events.length === 0 && state.surahFinished && state.confirmedKeys.size > 0) {
+  if (events.length === 0 && (state.surahFinished || sessionEnded) && state.confirmedKeys.size > 0) {
     const anchorSurah = state.position?.chapter ?? state.surahNumber;
     const anchorAyah = state.position?.verse ?? state.startAyah;
     if (isValidLocation(anchorSurah, anchorAyah)) {
       events.push({
         id: nextId(),
-        dedupeKey: makeDedupeKey(anchorSurah, anchorAyah, null, 'clean', 'nabr_surah_complete'),
+        dedupeKey: makeDedupeKey(
+          anchorSurah,
+          anchorAyah,
+          null,
+          'clean',
+          state.surahFinished ? 'nabr_surah_complete' : 'nabr_session_end'
+        ),
         sessionId,
         timestampMs: nowMs,
         surahNumber: anchorSurah,
@@ -497,7 +512,9 @@ export function buildAssessmentEventsFromNabrState(params: {
         wordIndex: null,
         wordLabel: null,
         rule: 'clean',
-        detailLabel: 'No mistakes or skipped words reported by Nabr Live.',
+        detailLabel: state.surahFinished
+          ? 'No mistakes or skipped words reported by Nabr Live (surah complete).'
+          : `No mistakes or skipped words reported by Nabr Live (${state.confirmedKeys.size} words confirmed).`,
         certainty: 'confirmed',
         isValidated: true,
         priority: RULE_PRIORITY.clean,
@@ -709,6 +726,7 @@ export class TahsinFeedbackOrchestrator {
     state: NabrWordHighlightState;
     surahName?: string;
     resolveWordLabel?: (surahNumber: number, ayahNumber: number, zeroBasedWordIndex: number) => string | null;
+    sessionEnded?: boolean;
   }): NormalizedAssessmentEvent[] {
     if (this.destroyed || this.status === 'cancelled') return [];
     if (params.surahName) this.surahName = params.surahName;
@@ -718,6 +736,7 @@ export class TahsinFeedbackOrchestrator {
       resolveWordLabel: params.resolveWordLabel,
       nowMs: this.now(),
       getExampleAudioUrls: this.getExampleAudioUrls,
+      sessionEnded: params.sessionEnded,
     });
     if (rawEvents.length === 0) return [];
     return this.ingestEvents(rawEvents);

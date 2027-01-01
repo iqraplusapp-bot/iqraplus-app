@@ -1,9 +1,14 @@
-import React, { useEffect, useState } from 'react';
-import { Check, ChevronDown, Crown, Mail, ShieldCheck } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Check, ChevronDown, Crown, Loader2, Mail, Repeat, ShieldCheck, Sparkles, Volume2, VolumeX, X } from 'lucide-react';
 import { useApp } from '../contexts/AppContext';
+import { SURAHS } from '../data/surahs';
 import type { EngineResult } from '../lib/tajweedEngine';
+import {
+  TahsinFeedbackOrchestrator,
+  type OrchestratorSnapshot,
+} from '../lib/tahsinFeedbackOrchestrator';
 import { MUSHAF_HIGHLIGHT_SWATCHES } from '../lib/wordHighlight';
-import { TajweedFormerPanel } from './TajweedFormerPanel';
+import { TajweedFormerPanel, type TajweedFormerPanelHandle } from './TajweedFormerPanel';
 import { NabrTahsinPanel, type NabrWordHighlightState } from './NabrTahsinPanel';
 
 interface UnifiedTahsinPanelProps {
@@ -96,10 +101,110 @@ export const UnifiedTahsinPanel: React.FC<UnifiedTahsinPanelProps> = ({
     isPro ? 'nabr' : 'quranlab'
   );
   const [showCompare, setShowCompare] = useState(false);
+  const [nabrTutorSnap, setNabrTutorSnap] = useState<OrchestratorSnapshot | null>(null);
+  const [tfTutorSnap, setTfTutorSnap] = useState<OrchestratorSnapshot | null>(null);
+  const [tutorVoice, setTutorVoice] = useState(true);
+  const [dismissedEventId, setDismissedEventId] = useState<string | null>(null);
+  const nabrOrchRef = useRef<TahsinFeedbackOrchestrator | null>(null);
+  const nabrLatestRef = useRef<NabrWordHighlightState | null>(null);
+  const nabrPrevStatusRef = useRef<'idle' | 'connecting' | 'listening' | 'reconnecting'>('idle');
+  const tfPanelRef = useRef<TajweedFormerPanelHandle | null>(null);
 
   useEffect(() => {
-    setSelectedEngine(isPro ? 'nabr' : 'quranlab');
+    if (!isPro) {
+      setSelectedEngine('quranlab');
+    }
   }, [isPro]);
+
+  useEffect(() => {
+    const surahName = SURAHS.find((s) => s.number === surahNumber)?.name ?? `Surah ${surahNumber}`;
+    const orch = new TahsinFeedbackOrchestrator({
+      mode: 'interactive',
+      language,
+      surahNumber,
+      surahName,
+      ayahNumber,
+      voiceEnabled: tutorVoice,
+      dedupeCooldownMs: 12000,
+      onStateChange: (snap) => setNabrTutorSnap(snap),
+    });
+    nabrOrchRef.current = orch;
+    setNabrTutorSnap(orch.getSnapshot());
+    return () => {
+      orch.destroy();
+      nabrOrchRef.current = null;
+    };
+    // Initialize once on mount; sync language/voice/context in effects below.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    nabrOrchRef.current?.setLanguage(language);
+  }, [language]);
+
+  useEffect(() => {
+    nabrOrchRef.current?.setVoiceEnabled(tutorVoice);
+    tfPanelRef.current?.setVoiceEnabled(tutorVoice);
+  }, [tutorVoice]);
+
+  useEffect(() => {
+    const surahName = SURAHS.find((s) => s.number === surahNumber)?.name ?? `Surah ${surahNumber}`;
+    nabrOrchRef.current?.setContext(surahNumber, ayahNumber, surahName);
+  }, [surahNumber, ayahNumber]);
+
+  const handleNabrStatuses = useCallback(
+    (state: NabrWordHighlightState | null) => {
+      nabrLatestRef.current = state;
+      onNabrWordStatuses?.(state);
+      if (!state) {
+        setDismissedEventId(null);
+        nabrOrchRef.current?.cancel();
+        return;
+      }
+      const orch = nabrOrchRef.current;
+      if (!orch) return;
+      const anchorSurah = state.position?.chapter ?? state.surahNumber;
+      const anchorAyah = state.position?.verse ?? state.startAyah;
+      const surahName = SURAHS.find((s) => s.number === anchorSurah)?.name ?? `Surah ${anchorSurah}`;
+      const curSnap = orch.getSnapshot();
+      if (curSnap.status === 'idle' || curSnap.status === 'cancelled') {
+        orch.startSession(anchorSurah, anchorAyah, surahName);
+      }
+      const ingested = orch.ingestNabrState({ state, surahName });
+      if (ingested.length > 0 && state.surahFinished) {
+        orch.setNaturalPause(true);
+      }
+    },
+    [onNabrWordStatuses]
+  );
+
+  const handleNabrStatusChange = useCallback(
+    (st: 'idle' | 'connecting' | 'listening' | 'reconnecting') => {
+      const prev = nabrPrevStatusRef.current;
+      nabrPrevStatusRef.current = st;
+      const orch = nabrOrchRef.current;
+      if (!orch) return;
+      if (st === 'listening') {
+        setDismissedEventId(null);
+        orch.setReciting(true);
+      } else if (st === 'idle' && prev !== 'idle') {
+        orch.setReciting(false);
+        const latest = nabrLatestRef.current;
+        if (latest && (latest.confirmedKeys.size > 0 || latest.mistakes.length > 0 || latest.skippedKeys.size > 0)) {
+          const anchorSurah = latest.position?.chapter ?? latest.surahNumber;
+          const anchorAyah = latest.position?.verse ?? latest.startAyah;
+          const surahName = SURAHS.find((s) => s.number === anchorSurah)?.name ?? `Surah ${anchorSurah}`;
+          const curSnap = orch.getSnapshot();
+          if (curSnap.status === 'idle' || curSnap.status === 'cancelled') {
+            orch.startSession(anchorSurah, anchorAyah, surahName);
+          }
+          orch.ingestNabrState({ state: latest, surahName, sessionEnded: true });
+          orch.setNaturalPause(true);
+        }
+      }
+    },
+    []
+  );
 
   const activeEngine = isPro ? selectedEngine : 'quranlab';
   const pc = PRO_COPY[language] ?? PRO_COPY.id;
@@ -192,10 +297,12 @@ export const UnifiedTahsinPanel: React.FC<UnifiedTahsinPanelProps> = ({
           surahNumber={surahNumber}
           ayahNumber={ayahNumber}
           contextLabel={contextLabel}
-          onWordStatuses={onNabrWordStatuses}
+          onWordStatuses={handleNabrStatuses}
+          onStatusChange={handleNabrStatusChange}
         />
       ) : (
         <TajweedFormerPanel
+          ref={tfPanelRef}
           surahNumber={surahNumber}
           ayahNumber={ayahNumber}
           contextLabel={contextLabel}
@@ -204,8 +311,94 @@ export const UnifiedTahsinPanel: React.FC<UnifiedTahsinPanelProps> = ({
           onListeningChange={onListeningChange}
           onStartQariFallback={onStartQariFallback}
           onDrillLogged={onDrillLogged}
+          onOrchestratorSnapshot={setTfTutorSnap}
         />
       )}
+
+      {/* End-of-take AI Tutor / Ustadz Review card from Gemini (grounded in active engine output) */}
+      {(() => {
+        const snap = activeEngine === 'nabr' ? nabrTutorSnap : tfTutorSnap;
+        const showCard =
+          Boolean(snap?.tutorInFlight) ||
+          Boolean(snap?.activeTutorResponse && snap.activeTutorResponse.eventId !== dismissedEventId);
+        if (!showCard) return null;
+        const engineTitle = activeEngine === 'nabr' ? 'Nabr' : 'TajweedFormer';
+        const headerLabel =
+          language === 'en'
+            ? `${engineTitle} → AI Tutor Review · Gemini`
+            : language === 'ar'
+              ? `${engineTitle} ← مراجعة المعلّم الذكي · Gemini`
+              : `${engineTitle} → Ulasan Ustadz AI · Gemini`;
+        return (
+          <div className="rounded-2xl border border-[#DCE3DD] dark:border-[#24302A] bg-white dark:bg-[#131A17] px-3.5 py-2.5 text-xs space-y-1">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 font-semibold text-[#0F5132] dark:text-[#8AD1A8] truncate">
+                <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                <span>{headerLabel}</span>
+                {snap?.activeTutorResponse?.isFallback && (
+                  <span className="text-[10px] font-normal text-amber-700 dark:text-amber-300">
+                    · {language === 'en' ? 'Text' : 'Teks'}
+                  </span>
+                )}
+              </span>
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setTutorVoice((v) => !v)}
+                  aria-label={tutorVoice ? 'Mute tutor voice' : 'Unmute tutor voice'}
+                  className="p-1 rounded-lg hover:bg-black/5 dark:hover:bg-white/5 text-[#4F5E56] dark:text-[#9FB0A7]"
+                >
+                  {tutorVoice ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
+                </button>
+                {onStartQariFallback && (
+                  <button
+                    type="button"
+                    onClick={() => onStartQariFallback(surahNumber, ayahNumber, 3)}
+                    title={language === 'en' ? 'Loop Qari 3×' : language === 'ar' ? 'تكرار القارئ 3×' : 'Ulang Qari 3×'}
+                    className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-lg bg-[#E8F1EC] dark:bg-[#173024] text-[10px] font-semibold text-[#0F5132] dark:text-[#8AD1A8]"
+                  >
+                    <Repeat className="w-3 h-3" />
+                    <span>3×</span>
+                  </button>
+                )}
+                {snap?.activeTutorResponse && (
+                  <button
+                    type="button"
+                    onClick={() => setDismissedEventId(snap.activeTutorResponse!.eventId)}
+                    aria-label="Close"
+                    className="p-1 rounded-lg hover:bg-black/5 dark:hover:bg-white/5 text-[#4F5E56] dark:text-[#9FB0A7]"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+            {snap?.tutorInFlight && !snap.activeTutorResponse ? (
+              <p className="inline-flex items-center gap-1.5 text-[#5E6E66] dark:text-[#8FA097]">
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                <span>
+                  {language === 'en'
+                    ? `Preparing Gemini tutor review from ${engineTitle}…`
+                    : language === 'ar'
+                      ? `جارٍ إعداد مراجعة المعلّم الذكي من ${engineTitle}…`
+                      : `Menyiapkan ulasan Ustadz AI · Gemini dari ${engineTitle}…`}
+                </span>
+              </p>
+            ) : (
+              snap?.activeTutorResponse && (
+                <div className="space-y-0.5 leading-relaxed">
+                  <p className="text-[#17211C] dark:text-[#EEF2EE]">{snap.activeTutorResponse.text}</p>
+                  {snap.activeTutorResponse.repeatPrompt && (
+                    <p className="text-[11px] font-medium text-[#0F5132] dark:text-[#8AD1A8]">
+                      {snap.activeTutorResponse.repeatPrompt}
+                    </p>
+                  )}
+                </div>
+              )
+            )}
+          </div>
+        );
+      })()}
 
       {/* Unified color legend shared by Nabr Live and TajweedFormer */}
       <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 px-1 text-[11px] font-medium">

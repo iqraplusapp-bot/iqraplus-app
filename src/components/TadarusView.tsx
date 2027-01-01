@@ -212,12 +212,13 @@ function saveMistakeLog(items: PracticeMistakeItem[]) {
   }
 }
 
-function loadEnginePref(): 'gemini' | 'quranlab' {
+function loadEnginePref(): TahsinEngineChoice | null {
   try {
     const raw = localStorage.getItem(ENGINE_PREF_STORAGE_KEY);
-    return raw === 'quranlab' ? 'quranlab' : 'gemini';
+    if (raw === 'quranlab' || raw === 'gemini' || raw === 'nabr') return raw;
+    return null;
   } catch {
-    return 'gemini';
+    return null;
   }
 }
 
@@ -466,7 +467,7 @@ const COPY: Record<
     fullscreen: 'Layar penuh',
     exitFullscreen: 'Keluar layar penuh',
     engineSection: 'Mesin AI Tahsin',
-    proLockedNote: 'Akun Pro aktif · Otomatis menggunakan Nabr Live.',
+    proLockedNote: 'Akun Pro/Admin aktif · Bebas pilih Nabr Live, TajweedFormer, atau AI Coach (Gemini).',
     engineGemini: 'AI Coach (Gemini)',
     engineGeminiDesc: 'Analisis audio fleksibel & saran latihan hangat (default gratis).',
     engineTf: 'TajweedFormer',
@@ -586,7 +587,7 @@ const COPY: Record<
     fullscreen: 'Fullscreen',
     exitFullscreen: 'Exit fullscreen',
     engineSection: 'AI Tahsin Engine',
-    proLockedNote: 'Pro account active · Automatically using Nabr Live.',
+    proLockedNote: 'Pro/Admin active · Freely switch between Nabr Live, TajweedFormer, and AI Coach (Gemini).',
     engineGemini: 'AI Coach (Gemini)',
     engineGeminiDesc: 'Flexible audio coaching & calm tips (free default).',
     engineTf: 'TajweedFormer',
@@ -706,7 +707,7 @@ const COPY: Record<
     fullscreen: 'ملء الشاشة',
     exitFullscreen: 'إنهاء ملء الشاشة',
     engineSection: 'محرك التحسين الذكي',
-    proLockedNote: 'حساب Pro مفعّل · يستخدم Nabr المباشر تلقائياً.',
+    proLockedNote: 'حساب Pro/Admin مفعّل · يمكنك التبديل بحرية بين Nabr وTajweedFormer ومدرب AI (Gemini).',
     engineGemini: 'مدرب AI (Gemini)',
     engineGeminiDesc: 'تحليل صوتي مرن ونصائح تدريب هادئة (الافتراضي المجاني).',
     engineTf: 'TajweedFormer',
@@ -785,6 +786,7 @@ export const TadarusView: React.FC = () => {
   const {
     language,
     isPro,
+    adminProAccess,
     khatamPlan,
     saveKhatamPlan,
     tadarusLogs,
@@ -830,9 +832,13 @@ export const TadarusView: React.FC = () => {
   const [mushafFocusRef, setMushafFocusRef] = useState<{ surahNumber: number; ayahNumber: number } | null>(null);
   const lastMushafSyncedSurahRef = useRef<number>(1);
 
-  // Engine choice: Pro accounts are ALWAYS routed to Nabr Live automatically.
-  const [userEnginePref, setUserEnginePref] = useState<'gemini' | 'quranlab'>(() => loadEnginePref());
-  const activeEngine: TahsinEngineChoice = isPro ? 'nabr' : userEnginePref;
+  // Engine choice: Pro/Admin default to Nabr Live when unset, and can switch freely among all 3 engines.
+  const [userEnginePref, setUserEnginePref] = useState<TahsinEngineChoice | null>(() => loadEnginePref());
+  const activeEngine: TahsinEngineChoice = isPro
+    ? (userEnginePref ?? 'nabr')
+    : userEnginePref === 'quranlab'
+      ? 'quranlab'
+      : 'gemini';
   const [geminiLiveMode, setGeminiLiveMode] = useState(true);
   const [autoKhatamPrompt, setAutoKhatamPrompt] = useState<boolean>(() => loadAutoKhatamPref());
   const [classicSheetOpen, setClassicSheetOpen] = useState(false);
@@ -843,6 +849,8 @@ export const TadarusView: React.FC = () => {
   const lastEngineErrorRef = useRef<string | null>(null);
   const nabrOrchestratorRef = useRef<TahsinFeedbackOrchestrator | null>(null);
   const nabrPauseTimerRef = useRef<number | null>(null);
+  const nabrLatestStateRef = useRef<NabrWordHighlightState | null>(null);
+  const nabrPrevStatusRef = useRef<'idle' | 'connecting' | 'listening' | 'reconnecting'>('idle');
   const [nabrTutorSnap, setNabrTutorSnap] = useState<OrchestratorSnapshot | null>(null);
   const [nabrTutorVoice, setNabrTutorVoice] = useState(true);
   const [nabrTutorDismissedId, setNabrTutorDismissedId] = useState<string | null>(null);
@@ -850,6 +858,15 @@ export const TadarusView: React.FC = () => {
   const [tajweedTutorSnap, setTajweedTutorSnap] = useState<OrchestratorSnapshot | null>(null);
   const [tajweedTutorDismissedId, setTajweedTutorDismissedId] = useState<string | null>(null);
   const [tajweedLivePreview, setTajweedLivePreview] = useState<{ settled: string; tentative: string } | null>(null);
+  const [geminiReviewBanner, setGeminiReviewBanner] = useState<{
+    id: string;
+    badgeText: string;
+    tone: 'kuat' | 'baik' | 'perlu_latihan';
+    summary: string;
+    practiceTip?: string;
+    surahNumber: number;
+    ayahNumber: number;
+  } | null>(null);
 
   // Real-time Auto-Follow Highlight Marks & Auto-Scroll
   const [isLiveReciting, setIsLiveReciting] = useState(false);
@@ -1053,9 +1070,27 @@ export const TadarusView: React.FC = () => {
     }
   }, [selectedSurah]);
 
-  const selectFreeEngine = (next: 'gemini' | 'quranlab') => {
-    setUserEnginePref(next);
+  const selectEngine = (next: TahsinEngineChoice) => {
+    if (next === 'nabr' && !isPro) return;
+    if (next === activeEngine) {
+      setConfigOpen(false);
+      return;
+    }
+    nabrPanelRef.current?.stop();
+    tajweedPanelRef.current?.stop();
+    if (nabrPauseTimerRef.current !== null) {
+      window.clearTimeout(nabrPauseTimerRef.current);
+      nabrPauseTimerRef.current = null;
+    }
+    nabrLatestStateRef.current = null;
+    nabrOrchestratorRef.current?.cancel();
+    setNabrTutorDismissedId(null);
+    setTajweedTutorDismissedId(null);
+    setTajweedLivePreview(null);
+    setGeminiReviewBanner(null);
+    clearHighlights();
     setClassicSheetOpen(false);
+    setUserEnginePref(next);
     try {
       localStorage.setItem(ENGINE_PREF_STORAGE_KEY, next);
     } catch {
@@ -1772,6 +1807,7 @@ export const TadarusView: React.FC = () => {
 
   const handleNabrStatuses = useCallback(
     (state: NabrWordHighlightState | null) => {
+      nabrLatestStateRef.current = state;
       setNabrState(state);
       if (!state) {
         nabrPromptedKeyRef.current = '';
@@ -2134,10 +2170,6 @@ export const TadarusView: React.FC = () => {
         studioMode === 'mushaf' && mushafFocusAyah
           ? { surahNumber: mushafFocusAyah.surahNumber, ayahNumber: mushafFocusAyah.number }
           : { surahNumber: selectedSurah, ayahNumber: selectedAyahNum };
-      if (passed && (studioMode === 'focus' || studioMode === 'mushaf')) {
-        scheduleAutoAdvanceOnPass(target.surahNumber, target.ayahNumber, 1400);
-        return;
-      }
       const badgeText =
         fb.accuracyHint === 'kuat'
           ? language === 'en'
@@ -2156,6 +2188,32 @@ export const TadarusView: React.FC = () => {
               : language === 'ar'
                 ? 'تحتاج مراجعة'
                 : 'Perlu Latihan';
+      // Always show Gemini AI Tutor / Ustadz review at end of recitation — including passing auto-advanced takes.
+      setGeminiReviewBanner({
+        id: `gm_${Date.now()}`,
+        badgeText,
+        tone: fb.accuracyHint,
+        summary:
+          fb.summary ||
+          (passed
+            ? language === 'en'
+              ? 'MashaAllah, smooth recitation. Keep your steady pace and listening habit.'
+              : language === 'ar'
+                ? 'ما شاء الله، تلاوة متزنة. واصل الحفاظ على الهدوء ومتابعة القارئ.'
+                : 'MasyaAllah, bacaanmu terdengar lancar. Pertahankan tempo yang tenang dan simak Qari.'
+            : language === 'en'
+              ? 'Good effort — practice the highlighted spots calmly and listen to the Qari.'
+              : language === 'ar'
+                ? 'أحسنت المحاولة — راجع المواضع المظللة بهدوء واستمع للقارئ.'
+                : 'Usaha yang baik — latih kembali bagian yang ditandai dengan tenang bersama audio Qari.'),
+        practiceTip: fb.practiceTip,
+        surahNumber: target.surahNumber,
+        ayahNumber: target.ayahNumber,
+      });
+      if (passed && (studioMode === 'focus' || studioMode === 'mushaf')) {
+        scheduleAutoAdvanceOnPass(target.surahNumber, target.ayahNumber, 1400);
+        return;
+      }
       openResumeDialog({
         engineLabel: 'AI Coach · Gemini',
         badgeText,
@@ -4162,39 +4220,89 @@ export const TadarusView: React.FC = () => {
       {/* Floating Bottom Microphone Dock (Single Unified Experience Across All Engines) */}
       {tab === 'tahsin' && (isMushafMode ? mushafAyahs.length > 0 : Boolean(currentAyah)) && (
         activeEngine === 'gemini' ? (
-          <GeminiTahsinCoach
-            variant="floating"
-            elevated={Boolean(fullscreenPopup)}
-            surahNumber={activeDockSurahNum}
-            surahName={isMushafMode ? `${c.pageLabel} ${mushafPage} · ${activeDockSurahName}` : activeDockSurahName}
-            ayahNumber={activeDockAyahNum}
-            arabicText={activeDockArabic}
-            language={language}
-            liveModeOverride={geminiLiveMode}
-            onLiveModeChange={setGeminiLiveMode}
-            engineLabel="AI Coach · Gemini"
-            onPlayWord={(word) => speakWord(word)}
-            onPlayQari={playReferenceAudio}
-            playingQari={playingQari}
-            slowQari={slowQari}
-            onRecordingChange={(rec, dur) => {
-              setIsLiveReciting(rec);
-              if (rec) {
-                resetAutoFollow();
-              } else {
-                setLastDurationSec(dur);
-                setFullscreenPopup(null);
-              }
-            }}
-            onMicActivate={() => {
-              if (!fullscreenPopup) {
-                openFullscreenView();
-              }
-            }}
-            onLiveFollow={(text, source) => handleLiveFollow(text, source)}
-            onSessionResume={handleGeminiSessionResume}
-            onFeedback={handleGeminiFeedback}
-          />
+          <>
+            {geminiReviewBanner && !resumeData && !isLiveReciting && (
+              <div
+                className={`fixed left-1/2 -translate-x-1/2 w-[min(92vw,32rem)] rounded-2xl border border-[#DCE3DD] dark:border-[#24302A] bg-white/95 dark:bg-[#131A17]/95 backdrop-blur-md shadow-xl px-3.5 py-2.5 text-xs ${
+                  fullscreenPopup ? 'bottom-22 z-[55]' : 'bottom-38 lg:bottom-24 z-30'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <span className="inline-flex items-center gap-1.5 font-semibold text-[#0F5132] dark:text-[#8AD1A8] truncate">
+                    <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      {language === 'en'
+                        ? `AI Tutor Review · Gemini · ${geminiReviewBanner.badgeText}`
+                        : language === 'ar'
+                          ? `مراجعة المعلّم الذكي · Gemini · ${geminiReviewBanner.badgeText}`
+                          : `Ulasan Ustadz AI · Gemini · ${geminiReviewBanner.badgeText}`}
+                    </span>
+                  </span>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => startQariLoopDrill(geminiReviewBanner.surahNumber, geminiReviewBanner.ayahNumber, 3)}
+                      title={language === 'en' ? 'Loop Qari 3×' : language === 'ar' ? 'تكرار القارئ 3×' : 'Ulang Qari 3×'}
+                      className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-lg bg-[#E8F1EC] dark:bg-[#173024] text-[10px] font-semibold text-[#0F5132] dark:text-[#8AD1A8]"
+                    >
+                      <Repeat className="w-3 h-3" />
+                      <span>3×</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setGeminiReviewBanner(null)}
+                      aria-label={c.close}
+                      className="p-1 rounded-lg hover:bg-black/5 dark:hover:bg-white/5 text-[#4F5E56] dark:text-[#9FB0A7]"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+                <p className="text-[#17211C] dark:text-[#EEF2EE] leading-relaxed">
+                  {geminiReviewBanner.summary}
+                </p>
+                {geminiReviewBanner.practiceTip && (
+                  <p className="text-[11px] font-medium text-[#0F5132] dark:text-[#8AD1A8] mt-0.5">
+                    {geminiReviewBanner.practiceTip}
+                  </p>
+                )}
+              </div>
+            )}
+            <GeminiTahsinCoach
+              variant="floating"
+              elevated={Boolean(fullscreenPopup)}
+              surahNumber={activeDockSurahNum}
+              surahName={isMushafMode ? `${c.pageLabel} ${mushafPage} · ${activeDockSurahName}` : activeDockSurahName}
+              ayahNumber={activeDockAyahNum}
+              arabicText={activeDockArabic}
+              language={language}
+              liveModeOverride={geminiLiveMode}
+              onLiveModeChange={setGeminiLiveMode}
+              engineLabel="AI Coach · Gemini"
+              onPlayWord={(word) => speakWord(word)}
+              onPlayQari={playReferenceAudio}
+              playingQari={playingQari}
+              slowQari={slowQari}
+              onRecordingChange={(rec, dur) => {
+                setIsLiveReciting(rec);
+                if (rec) {
+                  setGeminiReviewBanner(null);
+                  resetAutoFollow();
+                } else {
+                  setLastDurationSec(dur);
+                  setFullscreenPopup(null);
+                }
+              }}
+              onMicActivate={() => {
+                if (!fullscreenPopup) {
+                  openFullscreenView();
+                }
+              }}
+              onLiveFollow={(text, source) => handleLiveFollow(text, source)}
+              onSessionResume={handleGeminiSessionResume}
+              onFeedback={handleGeminiFeedback}
+            />
+          </>
         ) : (
           <>
             {/* Engine panels stay mounted while hidden so live mic sessions, highlights,
@@ -4226,10 +4334,44 @@ export const TadarusView: React.FC = () => {
                     contextLabel="Tadarus"
                     onWordStatuses={handleNabrStatuses}
                     onStatusChange={(st, err) => {
+                      const prev = nabrPrevStatusRef.current;
+                      nabrPrevStatusRef.current = st;
                       setNabrLiveStatus(st);
                       setIsLiveReciting(st !== 'idle');
                       if (st === 'listening') {
+                        setNabrTutorDismissedId(null);
                         nabrOrchestratorRef.current?.setReciting(true);
+                      } else if (st === 'idle' && prev !== 'idle') {
+                        if (nabrPauseTimerRef.current !== null) {
+                          window.clearTimeout(nabrPauseTimerRef.current);
+                          nabrPauseTimerRef.current = null;
+                        }
+                        const orch = nabrOrchestratorRef.current;
+                        const latest = nabrLatestStateRef.current;
+                        if (orch) {
+                          orch.setReciting(false);
+                          if (
+                            latest &&
+                            (latest.confirmedKeys.size > 0 ||
+                              latest.mistakes.length > 0 ||
+                              latest.skippedKeys.size > 0)
+                          ) {
+                            const anchorSurah = latest.position?.chapter ?? latest.surahNumber;
+                            const anchorAyah = latest.position?.verse ?? latest.startAyah;
+                            const meta = SURAHS.find((s) => s.number === anchorSurah);
+                            const curSnap = orch.getSnapshot();
+                            if (curSnap.status === 'idle' || curSnap.status === 'cancelled') {
+                              orch.startSession(anchorSurah, anchorAyah, meta?.name);
+                            }
+                            orch.ingestNabrState({
+                              state: latest,
+                              surahName: meta?.name,
+                              resolveWordLabel: resolveArabicWordAt,
+                              sessionEnded: true,
+                            });
+                            orch.setNaturalPause(true);
+                          }
+                        }
                       }
                       if (err && err !== lastEngineErrorRef.current && !classicSheetOpen) {
                         lastEngineErrorRef.current = err;
@@ -4378,7 +4520,13 @@ export const TadarusView: React.FC = () => {
                   <div className="flex items-center justify-between gap-2 mb-1">
                     <span className="inline-flex items-center gap-1.5 font-semibold text-[#0F5132] dark:text-[#8AD1A8] truncate">
                       <Sparkles className="w-3.5 h-3.5 shrink-0" />
-                      <span>{engineTitle} → AI Coach · Gemini</span>
+                      <span>
+                        {language === 'en'
+                          ? `${engineTitle} → AI Tutor Review · Gemini`
+                          : language === 'ar'
+                            ? `${engineTitle} ← مراجعة المعلّم الذكي · Gemini`
+                            : `${engineTitle} → Ulasan Ustadz AI · Gemini`}
+                      </span>
                       {snap?.activeTutorResponse?.isFallback && (
                         <span className="text-[10px] font-normal text-amber-700 dark:text-amber-300">
                           · {language === 'en' ? 'Text' : 'Teks'}
@@ -4512,7 +4660,12 @@ export const TadarusView: React.FC = () => {
                     0.75×
                   </button>
 
-                  <div className="leading-tight px-1 min-w-0">
+                  <button
+                    type="button"
+                    onClick={() => setConfigOpen(true)}
+                    title={c.engineSection}
+                    className="leading-tight px-1 min-w-0 text-start hover:opacity-80 transition-opacity"
+                  >
                     <p className="text-[11px] font-semibold flex items-center gap-1 truncate">
                       {activeEngine === 'nabr' && <Crown className="w-3 h-3 text-amber-500 shrink-0" />}
                       <span>{activeEngineLabel}</span>
@@ -4526,7 +4679,7 @@ export const TadarusView: React.FC = () => {
                     >
                       {statusSubtitle}
                     </p>
-                  </div>
+                  </button>
 
                   <button
                     type="button"
@@ -4841,53 +4994,40 @@ export const TadarusView: React.FC = () => {
                 </div>
               </section>
 
-              {/* AI Tahsin Engine Selection (Auto-locked to Nabr Live for Pro users!) */}
+              {/* AI Tahsin Engine Selection (Pro/Admin can freely switch among Nabr, TajweedFormer, and Gemini) */}
               <section className="pt-5 border-t border-[#E6ECE7] dark:border-[#1E2823] space-y-2.5">
                 <p className="text-[11px] font-semibold text-[#5E6E66] dark:text-[#8FA097]">
                   {c.engineSection}
                 </p>
 
-                {isPro ? (
-                  <div className="rounded-xl border border-amber-300/70 dark:border-amber-700/50 bg-amber-50/70 dark:bg-amber-950/25 p-3 space-y-1">
-                    <p className="font-semibold flex items-center gap-1.5 text-amber-900 dark:text-amber-200">
-                      <Crown className="w-3.5 h-3.5 text-amber-500" />
-                      <span>{c.engineNabr}</span>
-                    </p>
-                    <p className="text-[11px] text-amber-800/80 dark:text-amber-300/80">
+                {isPro && (
+                  <p className="text-[11px] text-amber-800/90 dark:text-amber-300/90 flex items-center gap-1.5">
+                    <Crown className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                    <span>
                       {c.proLockedNote}
-                    </p>
-                  </div>
-                ) : (
-                  <div className="space-y-2">
+                      {adminProAccess ? ' (Admin)' : ''}
+                    </span>
+                  </p>
+                )}
+
+                <div className="space-y-2">
+                  {isPro ? (
                     <button
                       type="button"
-                      onClick={() => selectFreeEngine('gemini')}
+                      onClick={() => selectEngine('nabr')}
                       className={`w-full text-start rounded-xl border p-3 transition-colors ${
-                        activeEngine === 'gemini'
-                          ? 'border-[#0F5132] bg-[#E8F1EC]/70 dark:bg-[#173024]/70'
-                          : 'border-[#DCE3DD] dark:border-[#24302A] hover:border-[#0F5132]/40'
+                        activeEngine === 'nabr'
+                          ? 'border-amber-500 bg-amber-50/75 dark:bg-amber-950/30'
+                          : 'border-[#DCE3DD] dark:border-[#24302A] hover:border-amber-400/60'
                       }`}
                     >
-                      <p className="font-semibold flex items-center gap-1.5">
-                        <Sparkles className="w-3.5 h-3.5 text-[#0F5132] dark:text-[#7BC49A]" />
-                        <span>{c.engineGemini}</span>
+                      <p className="font-semibold flex items-center gap-1.5 text-amber-900 dark:text-amber-200">
+                        <Crown className="w-3.5 h-3.5 text-amber-500" />
+                        <span>{c.engineNabr}</span>
                       </p>
-                      <p className={`text-[11px] mt-0.5 ${mutedTextClass}`}>{c.engineGeminiDesc}</p>
+                      <p className={`text-[11px] mt-0.5 ${mutedTextClass}`}>{c.engineNabrDesc}</p>
                     </button>
-
-                    <button
-                      type="button"
-                      onClick={() => selectFreeEngine('quranlab')}
-                      className={`w-full text-start rounded-xl border p-3 transition-colors ${
-                        activeEngine === 'quranlab'
-                          ? 'border-[#0F5132] bg-[#E8F1EC]/70 dark:bg-[#173024]/70'
-                          : 'border-[#DCE3DD] dark:border-[#24302A] hover:border-[#0F5132]/40'
-                      }`}
-                    >
-                      <p className="font-semibold">{c.engineTf}</p>
-                      <p className={`text-[11px] mt-0.5 ${mutedTextClass}`}>{c.engineTfDesc}</p>
-                    </button>
-
+                  ) : (
                     <div className="rounded-xl border border-dashed border-[#DCE3DD] dark:border-[#24302A] p-3 opacity-70">
                       <p className="font-semibold flex items-center gap-1.5">
                         <Crown className="w-3.5 h-3.5 text-amber-500" />
@@ -4895,8 +5035,37 @@ export const TadarusView: React.FC = () => {
                       </p>
                       <p className={`text-[11px] mt-0.5 ${mutedTextClass}`}>{c.engineNabrDesc}</p>
                     </div>
-                  </div>
-                )}
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => selectEngine('gemini')}
+                    className={`w-full text-start rounded-xl border p-3 transition-colors ${
+                      activeEngine === 'gemini'
+                        ? 'border-[#0F5132] bg-[#E8F1EC]/70 dark:bg-[#173024]/70'
+                        : 'border-[#DCE3DD] dark:border-[#24302A] hover:border-[#0F5132]/40'
+                    }`}
+                  >
+                    <p className="font-semibold flex items-center gap-1.5">
+                      <Sparkles className="w-3.5 h-3.5 text-[#0F5132] dark:text-[#7BC49A]" />
+                      <span>{c.engineGemini}</span>
+                    </p>
+                    <p className={`text-[11px] mt-0.5 ${mutedTextClass}`}>{c.engineGeminiDesc}</p>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => selectEngine('quranlab')}
+                    className={`w-full text-start rounded-xl border p-3 transition-colors ${
+                      activeEngine === 'quranlab'
+                        ? 'border-[#0F5132] bg-[#E8F1EC]/70 dark:bg-[#173024]/70'
+                        : 'border-[#DCE3DD] dark:border-[#24302A] hover:border-[#0F5132]/40'
+                    }`}
+                  >
+                    <p className="font-semibold">{c.engineTf}</p>
+                    <p className={`text-[11px] mt-0.5 ${mutedTextClass}`}>{c.engineTfDesc}</p>
+                  </button>
+                </div>
 
                 {activeEngine === 'gemini' && (
                   <label className="flex items-center justify-between pt-1 cursor-pointer select-none">
