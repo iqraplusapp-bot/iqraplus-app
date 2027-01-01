@@ -1,7 +1,8 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertCircle, CheckCircle2, Loader2, Mic, Play, Send, Sparkles, Square, Stethoscope, Volume2, VolumeX } from 'lucide-react';
+import React, { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
+import { AlertCircle, CheckCircle2, Loader2, Mic, Play, Repeat, Send, Sparkles, Square, Stethoscope, Volume2, VolumeX } from 'lucide-react';
 import { useApp } from '../contexts/AppContext';
 import { SURAHS } from '../data/surahs';
+import { getVerifiedAyahAudioUrls } from '../lib/qariAudio';
 import {
   extractEngineHeads,
   formatTajweedError,
@@ -23,12 +24,28 @@ import {
   type OrchestratorSnapshot,
 } from '../lib/tahsinFeedbackOrchestrator';
 
+export interface TajweedFormerPanelHandle {
+  start: () => void;
+  stop: () => void;
+  toggle: () => void;
+  setVoiceEnabled: (enabled: boolean) => void;
+}
+
 interface TajweedFormerPanelProps {
   surahNumber: number;
   ayahNumber: number;
   autoRunSample?: boolean;
   contextLabel?: string;
   onEngineResult?: (result: EngineResult | null, ref: { surahNumber: number; ayahNumber: number }) => void;
+  /** Soft positional word-follow text while streaming (never used to flag mistakes). */
+  onLiveFollow?: (heardText: string) => void;
+  /** Non-judging live recognized-text preview while streaming. */
+  onLivePreview?: (preview: { settled: string; tentative: string }) => void;
+  onListeningChange?: (listening: boolean) => void;
+  onStartQariFallback?: (surahNumber: number, ayahNumber: number, loopCount?: number) => void;
+  onDrillLogged?: (info: { surahNumber: number; ayahNumber: number; loops: number }) => void;
+  onStatusChange?: (status: 'idle' | 'loading' | 'listening' | 'finishing', error?: string | null) => void;
+  onOrchestratorSnapshot?: (snap: OrchestratorSnapshot) => void;
 }
 
 const COPY = {
@@ -64,6 +81,9 @@ const COPY = {
     awaitingRepeat: 'Ulangi bagian ini lalu tunggu pemeriksaan berikutnya.',
     askPlaceholder: 'Tanya seputar catatan bacaan ini…',
     askSend: 'Tanya',
+    qariFallbackBtn: 'Lanjut Ikuti Qari (Shadow Reading)',
+    loopDrillBtn: 'Ulang Qari 3×',
+    stopDrillBtn: 'Hentikan Ulangan',
   },
   en: {
     title: 'TajweedFormer (On-Device)',
@@ -97,6 +117,9 @@ const COPY = {
     awaitingRepeat: 'Repeat this spot and wait for the next check.',
     askPlaceholder: 'Ask about this feedback…',
     askSend: 'Ask',
+    qariFallbackBtn: 'Switch to Qari Shadow-Reading',
+    loopDrillBtn: 'Loop Qari 3×',
+    stopDrillBtn: 'Stop Loop',
   },
   ar: {
     title: 'TajweedFormer (على الجهاز)',
@@ -130,6 +153,9 @@ const COPY = {
     awaitingRepeat: 'أعد القراءة وانتظر الفحص التالي.',
     askPlaceholder: 'اسأل حول هذه الملاحظة…',
     askSend: 'إرسال',
+    qariFallbackBtn: 'الانتقال إلى التلاوة خلف القارئ',
+    loopDrillBtn: 'تكرار القارئ 3×',
+    stopDrillBtn: 'إيقاف التكرار',
   },
 } as const;
 
@@ -143,13 +169,20 @@ const CLASS_LABELS: Record<string, string> = {
   cons_del: 'letter missed',
 };
 
-export const TajweedFormerPanel: React.FC<TajweedFormerPanelProps> = ({
+export const TajweedFormerPanel = forwardRef<TajweedFormerPanelHandle, TajweedFormerPanelProps>(({
   surahNumber,
   ayahNumber,
   autoRunSample = false,
   contextLabel,
   onEngineResult,
-}) => {
+  onLiveFollow,
+  onLivePreview,
+  onListeningChange,
+  onStartQariFallback,
+  onDrillLogged,
+  onStatusChange,
+  onOrchestratorSnapshot,
+}, ref) => {
   const { language } = useApp();
   const c = COPY[language] ?? COPY.id;
 
@@ -168,7 +201,7 @@ export const TajweedFormerPanel: React.FC<TajweedFormerPanelProps> = ({
   const [tentativeText, setTentativeText] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [engineResult, setEngineResult] = useState<EngineResult | null>(null);
-  const [policyMode, setPolicyMode] = useState<FeedbackPolicyMode>('guided');
+  const [policyMode, setPolicyMode] = useState<FeedbackPolicyMode>('interactive');
   const [voiceEnabled, setVoiceEnabled] = useState(true);
   const [orchSnap, setOrchSnap] = useState<OrchestratorSnapshot | null>(null);
   const [questionDraft, setQuestionDraft] = useState('');
@@ -176,6 +209,7 @@ export const TajweedFormerPanel: React.FC<TajweedFormerPanelProps> = ({
   const [activeClipName, setActiveClipName] = useState<string | null>(null);
   const [downloadPct, setDownloadPct] = useState<number | null>(null);
   const [hiddenNotice, setHiddenNotice] = useState(false);
+  const [loopActive, setLoopActive] = useState(false);
 
   const sessionRef = useRef<TajweedSession | null>(null);
   const finishPromiseRef = useRef<ReturnType<TajweedSession['finish']> | null>(null);
@@ -183,6 +217,15 @@ export const TajweedFormerPanel: React.FC<TajweedFormerPanelProps> = ({
   const activeRunIdRef = useRef(0);
   const orchestratorRef = useRef<TahsinFeedbackOrchestrator | null>(null);
   const qariAudioRef = useRef<HTMLAudioElement | null>(null);
+  const loopRemainingRef = useRef(0);
+  const onLiveFollowRef = useRef(onLiveFollow);
+  onLiveFollowRef.current = onLiveFollow;
+  const onLivePreviewRef = useRef(onLivePreview);
+  onLivePreviewRef.current = onLivePreview;
+  const onListeningChangeRef = useRef(onListeningChange);
+  onListeningChangeRef.current = onListeningChange;
+  const onOrchestratorSnapshotRef = useRef(onOrchestratorSnapshot);
+  onOrchestratorSnapshotRef.current = onOrchestratorSnapshot;
 
   useEffect(() => {
     const surahName = SURAHS.find((s) => s.number === surahNumber)?.name ?? `Surah ${surahNumber}`;
@@ -193,13 +236,19 @@ export const TajweedFormerPanel: React.FC<TajweedFormerPanelProps> = ({
       surahName,
       ayahNumber,
       voiceEnabled,
-      onStateChange: (snap) => setOrchSnap(snap),
+      onStateChange: (snap) => {
+        setOrchSnap(snap);
+        onOrchestratorSnapshotRef.current?.(snap);
+      },
     });
     orchestratorRef.current = orch;
-    setOrchSnap(orch.getSnapshot());
+    const initSnap = orch.getSnapshot();
+    setOrchSnap(initSnap);
+    onOrchestratorSnapshotRef.current?.(initSnap);
     return () => {
       orch.destroy();
       orchestratorRef.current = null;
+      loopRemainingRef.current = 0;
       if (qariAudioRef.current) {
         qariAudioRef.current.pause();
         qariAudioRef.current = null;
@@ -262,6 +311,7 @@ export const TajweedFormerPanel: React.FC<TajweedFormerPanelProps> = ({
       onEngineResult?.(null, { surahNumber, ayahNumber });
       setSettledText('');
       setTentativeText('');
+      onLivePreviewRef.current?.({ settled: '', tentative: '' });
       setHiddenNotice(false);
       setActiveClipName(clip ? clip.name : null);
       setStatus('loading');
@@ -289,6 +339,7 @@ export const TajweedFormerPanel: React.FC<TajweedFormerPanelProps> = ({
         sessionRef.current = session;
         finishPromiseRef.current = null;
         setStatus('listening');
+        onListeningChangeRef.current?.(true);
 
         let latestFinalText = '';
         for await (const chunk of session.chunks) {
@@ -305,9 +356,28 @@ export const TajweedFormerPanel: React.FC<TajweedFormerPanelProps> = ({
           if (decoded.tokens.length > 0) {
             setSettledText(settledTokens);
             setTentativeText(decoded.isFinal ? '' : tailTokens);
+            if (!clip) {
+              onLivePreviewRef.current?.({
+                settled: settledTokens,
+                tentative: decoded.isFinal ? '' : tailTokens,
+              });
+            }
           } else {
-            setSettledText(decoded.isFinal ? decoded.text : '');
-            setTentativeText(decoded.isFinal ? '' : decoded.text);
+            const settledFallback = decoded.isFinal ? decoded.text : '';
+            const tentativeFallback = decoded.isFinal ? '' : decoded.text;
+            setSettledText(settledFallback);
+            setTentativeText(tentativeFallback);
+            if (!clip) {
+              onLivePreviewRef.current?.({
+                settled: settledFallback,
+                tentative: tentativeFallback,
+              });
+            }
+          }
+          // Soft positional word-follow ONLY (never used to flag or judge recitation)
+          const livePosText = (decoded.text || settledTokens || '').trim();
+          if (livePosText && !clip) {
+            onLiveFollowRef.current?.(livePosText);
           }
           if (decoded.isFinal) {
             latestFinalText = decoded.text;
@@ -315,6 +385,7 @@ export const TajweedFormerPanel: React.FC<TajweedFormerPanelProps> = ({
         }
 
         if (runId !== activeRunIdRef.current) return;
+        onListeningChangeRef.current?.(false);
         setStatus('finishing');
         const finishPromise = finishPromiseRef.current ?? session.finish();
         finishPromiseRef.current = finishPromise;
@@ -377,6 +448,8 @@ export const TajweedFormerPanel: React.FC<TajweedFormerPanelProps> = ({
         if (runId === activeRunIdRef.current) {
           sessionRef.current = null;
           finishPromiseRef.current = null;
+          onListeningChangeRef.current?.(false);
+          onLivePreviewRef.current?.({ settled: '', tentative: '' });
           setStatus('idle');
           setDownloadPct(null);
         }
@@ -397,6 +470,31 @@ export const TajweedFormerPanel: React.FC<TajweedFormerPanelProps> = ({
       // session may already be closed
     }
   };
+
+  const onStatusChangeRef = useRef(onStatusChange);
+  onStatusChangeRef.current = onStatusChange;
+  useEffect(() => {
+    onStatusChangeRef.current?.(status, errorMsg);
+  }, [status, errorMsg]);
+
+  useImperativeHandle(ref, () => ({
+    start: () => {
+      if (status === 'idle') void runTake();
+    },
+    stop: () => {
+      if (sessionRef.current) void handleStop();
+    },
+    toggle: () => {
+      if (status === 'listening' || sessionRef.current) {
+        void handleStop();
+      } else if (status === 'idle') {
+        void runTake();
+      }
+    },
+    setVoiceEnabled: (enabled: boolean) => {
+      setVoiceEnabled(enabled);
+    },
+  }));
 
   const handleRunSample = useCallback(async () => {
     try {
@@ -434,23 +532,65 @@ export const TajweedFormerPanel: React.FC<TajweedFormerPanelProps> = ({
     }
   }, [autoRunSample, configured, handleRunSample, showSampleControl]);
 
-  const handlePlayQariExample = (urls: string[]) => {
-    const first = urls[0];
-    if (!first) return;
+  const stopQariAudio = () => {
+    loopRemainingRef.current = 0;
+    setLoopActive(false);
     if (qariAudioRef.current) {
       qariAudioRef.current.pause();
       qariAudioRef.current = null;
     }
-    const audio = new Audio(first);
-    qariAudioRef.current = audio;
-    audio.onerror = () => {
-      if (urls[1] && qariAudioRef.current === audio) {
-        const fallback = new Audio(urls[1]);
-        qariAudioRef.current = fallback;
-        fallback.play().catch(() => {});
+  };
+
+  const handlePlayQariExample = (urls: string[], loops = 1) => {
+    if (loops > 1 && loopActive) {
+      stopQariAudio();
+      return;
+    }
+    const targetUrls = urls.length > 0 ? urls : getVerifiedAyahAudioUrls(surahNumber, ayahNumber);
+    const first = targetUrls[0];
+    if (!first) return;
+    stopQariAudio();
+    loopRemainingRef.current = Math.max(0, loops - 1);
+    if (loops > 1) {
+      setLoopActive(true);
+      onDrillLogged?.({ surahNumber, ayahNumber, loops });
+    }
+    const playUrl = (urlIdx: number) => {
+      const url = targetUrls[urlIdx];
+      if (!url) {
+        stopQariAudio();
+        return;
       }
+      const audio = new Audio(url);
+      qariAudioRef.current = audio;
+      audio.onended = () => {
+        if (qariAudioRef.current !== audio) return;
+        if (loopRemainingRef.current > 0) {
+          loopRemainingRef.current -= 1;
+          playUrl(0);
+        } else {
+          stopQariAudio();
+        }
+      };
+      audio.onerror = () => {
+        if (qariAudioRef.current !== audio) return;
+        if (urlIdx + 1 < targetUrls.length) {
+          playUrl(urlIdx + 1);
+        } else {
+          stopQariAudio();
+        }
+      };
+      audio.play().catch(() => stopQariAudio());
     };
-    audio.play().catch(() => {});
+    playUrl(0);
+  };
+
+  const triggerShadowReadingFallback = (loopCount = 3) => {
+    if (onStartQariFallback) {
+      onStartQariFallback(surahNumber, ayahNumber, loopCount);
+      return;
+    }
+    handlePlayQariExample(getVerifiedAyahAudioUrls(surahNumber, ayahNumber), loopCount);
   };
 
   const handleAskTutor = async (e: React.FormEvent) => {
@@ -542,15 +682,35 @@ export const TajweedFormerPanel: React.FC<TajweedFormerPanelProps> = ({
       </div>
 
       {!configured && (
-        <p className="text-xs text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 rounded-xl px-3 py-2">
-          {keyWarningMsg}
-        </p>
+        <div className="space-y-2 rounded-xl text-xs text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 px-3 py-2.5">
+          <p>{keyWarningMsg}</p>
+          <button
+            type="button"
+            onClick={() => triggerShadowReadingFallback(3)}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F5132] px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-[#0B3E26] transition-colors"
+          >
+            <Volume2 className="w-3.5 h-3.5" />
+            <span>{c.qariFallbackBtn}</span>
+          </button>
+        </div>
       )}
 
       {errorMsg && (
-        <div className="flex items-start gap-2 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 px-3 py-2 text-xs text-rose-800 dark:text-rose-200">
-          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-          <span>{errorMsg}</span>
+        <div className="space-y-2 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 px-3 py-2.5 text-xs text-rose-800 dark:text-rose-200">
+          <div className="flex items-start gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>{errorMsg}</span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 ps-6">
+            <button
+              type="button"
+              onClick={() => triggerShadowReadingFallback(3)}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F5132] px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-[#0B3E26] transition-colors"
+            >
+              <Volume2 className="w-3.5 h-3.5" />
+              <span>{c.qariFallbackBtn}</span>
+            </button>
+          </div>
         </div>
       )}
 
@@ -591,10 +751,20 @@ export const TajweedFormerPanel: React.FC<TajweedFormerPanelProps> = ({
               <span>{c.allClear}</span>
             </div>
           ) : (
-            <div className="space-y-1.5">
-              <p className="text-xs font-semibold text-[#17211C] dark:text-[#EEF2EE]">
-                {c.reviewHeading}
-              </p>
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-semibold text-[#17211C] dark:text-[#EEF2EE]">
+                  {c.reviewHeading}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => triggerShadowReadingFallback(3)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 px-2.5 py-1 text-[11px] font-semibold text-rose-800 dark:text-rose-200 hover:bg-rose-100 dark:hover:bg-rose-900/50 transition-colors"
+                >
+                  <Repeat className="w-3 h-3" />
+                  <span>{loopActive ? c.stopDrillBtn : c.loopDrillBtn}</span>
+                </button>
+              </div>
               <ul className="space-y-1 text-xs text-[#4F5E56] dark:text-[#C4D0C9]">
                 {engineResult.activeSiteFlags.map((flag) => (
                   <li key={`site-${flag.siteIndex}-${flag.siteClass}`}>
@@ -732,4 +902,5 @@ export const TajweedFormerPanel: React.FC<TajweedFormerPanelProps> = ({
       <p className="text-[11px] text-[#5F6E66] dark:text-[#8E9F96]">{c.disclaimer}</p>
     </div>
   );
-};
+});
+TajweedFormerPanel.displayName = 'TajweedFormerPanel';

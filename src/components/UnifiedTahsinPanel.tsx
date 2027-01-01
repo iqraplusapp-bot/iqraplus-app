@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Check, ChevronDown, Crown, Mail, ShieldCheck } from 'lucide-react';
 import { useApp } from '../contexts/AppContext';
 import type { EngineResult } from '../lib/tajweedEngine';
+import { MUSHAF_HIGHLIGHT_SWATCHES } from '../lib/wordHighlight';
 import { TajweedFormerPanel } from './TajweedFormerPanel';
 import { NabrTahsinPanel, type NabrWordHighlightState } from './NabrTahsinPanel';
 
@@ -11,6 +12,10 @@ interface UnifiedTahsinPanelProps {
   contextLabel?: string;
   onEngineResult?: (result: EngineResult | null, ref: { surahNumber: number; ayahNumber: number }) => void;
   onNabrWordStatuses?: (state: NabrWordHighlightState | null) => void;
+  onLiveFollow?: (heardText: string) => void;
+  onListeningChange?: (listening: boolean) => void;
+  onStartQariFallback?: (surahNumber: number, ayahNumber: number, loopCount?: number) => void;
+  onDrillLogged?: (info: { surahNumber: number; ayahNumber: number; loops: number }) => void;
 }
 
 const SUPPORT_EMAIL = 'iqraplusapp@gmail.com';
@@ -81,6 +86,10 @@ export const UnifiedTahsinPanel: React.FC<UnifiedTahsinPanelProps> = ({
   contextLabel,
   onEngineResult,
   onNabrWordStatuses,
+  onLiveFollow,
+  onListeningChange,
+  onStartQariFallback,
+  onDrillLogged,
 }) => {
   const { isPro, adminProAccess, language } = useApp();
   const [selectedEngine, setSelectedEngine] = useState<'quranlab' | 'nabr'>(
@@ -191,8 +200,48 @@ export const UnifiedTahsinPanel: React.FC<UnifiedTahsinPanelProps> = ({
           ayahNumber={ayahNumber}
           contextLabel={contextLabel}
           onEngineResult={onEngineResult}
+          onLiveFollow={onLiveFollow}
+          onListeningChange={onListeningChange}
+          onStartQariFallback={onStartQariFallback}
+          onDrillLogged={onDrillLogged}
         />
       )}
+
+      {/* Unified color legend shared by Nabr Live and TajweedFormer */}
+      <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 px-1 text-[11px] font-medium">
+        {MUSHAF_HIGHLIGHT_SWATCHES.map((item) => {
+          const label =
+            language === 'ar'
+              ? item.key === 'confirmed'
+                ? 'صحيح'
+                : item.key === 'pending'
+                  ? 'جارٍ التتبع'
+                  : item.key === 'skipped'
+                    ? 'متروك'
+                    : 'للمراجعة'
+              : language === 'en'
+                ? item.key === 'confirmed'
+                  ? 'Correct'
+                  : item.key === 'pending'
+                    ? 'Following'
+                    : item.key === 'skipped'
+                      ? 'Skipped'
+                      : 'Review'
+                : item.key === 'confirmed'
+                  ? 'Benar'
+                  : item.key === 'pending'
+                    ? 'Diikuti'
+                    : item.key === 'skipped'
+                      ? 'Terlewat'
+                      : 'Perlu Latihan';
+          return (
+            <span key={item.key} className={`inline-flex items-center gap-1.5 ${item.textClass}`}>
+              <span className={`inline-block w-2.5 h-2.5 rounded-xs ${item.swatchClass}`} />
+              <span>{label}</span>
+            </span>
+          );
+        })}
+      </div>
 
       {showCompare && !isPro && (
         <div className="rounded-2xl border border-[#DCE3DD] dark:border-[#24302A] bg-[#FFFEFA] dark:bg-[#131A17] p-4 space-y-3">

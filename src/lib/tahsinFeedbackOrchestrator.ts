@@ -15,6 +15,7 @@
  * - Always exposes verified human Qari audio URLs for Qur'an pronunciation examples.
  */
 import type { EngineResult } from './tajweedEngine';
+import type { NabrWordHighlightState } from './nabrTracker';
 import type { AppLanguage } from './i18n';
 import { getVerifiedAyahAudioUrls } from './qariAudio';
 
@@ -49,7 +50,7 @@ export interface NormalizedAssessmentEvent {
   repeatCount: number;
   /** Verified human Qari MP3 URLs for pronunciation examples (never synthetic TTS). */
   exampleAudioUrls: string[];
-  source: 'tajweedformer';
+  source: 'tajweedformer' | 'nabr';
 }
 
 export interface VisualWordFeedback {
@@ -393,6 +394,123 @@ export function buildAssessmentEventsFromEngineResult(params: {
   return events;
 }
 
+/**
+ * Pure converter turning authoritative Nabr Live Pro assessments into normalized
+ * structured events for AI Coach · Gemini. Never invents mistakes when none were reported.
+ */
+export function buildAssessmentEventsFromNabrState(params: {
+  state: NabrWordHighlightState;
+  sessionId: string;
+  resolveWordLabel?: (surahNumber: number, ayahNumber: number, zeroBasedWordIndex: number) => string | null;
+  nowMs?: number;
+  getExampleAudioUrls?: (surahNumber: number, ayahNumber: number) => string[];
+}): NormalizedAssessmentEvent[] {
+  const { state, sessionId, resolveWordLabel, nowMs = Date.now(), getExampleAudioUrls } = params;
+  const audioFor = (s: number, a: number) =>
+    getExampleAudioUrls
+      ? getExampleAudioUrls(s, a)
+      : typeof window !== 'undefined'
+        ? getVerifiedAyahAudioUrls(s, a)
+        : [];
+
+  const events: NormalizedAssessmentEvent[] = [];
+  let seq = 0;
+  const nextId = () => `${sessionId}_nb_${nowMs}_${seq++}`;
+
+  for (const m of state.mistakes) {
+    if (!isValidLocation(m.chapter, m.verse)) continue;
+    const wordIdx = Math.max(0, m.word - 1);
+    const detail = (m.message || `${m.kind}${m.errorCode ? ` (${m.errorCode})` : ''}`).trim().slice(0, 140);
+    const low = `${m.errorCode ?? ''} ${detail}`.toLowerCase();
+    const rule: AssessmentRule =
+      m.kind === 'letter'
+        ? 'site'
+        : m.kind === 'substitution'
+          ? 'word'
+          : low.includes('madd') || low.includes('mad') || low.includes('elong')
+            ? 'madd'
+            : low.includes('qalqalah')
+              ? 'qalqalah'
+              : low.includes('ghunnah') || low.includes('shadd') || low.includes('idgham') || low.includes('ikhfa')
+                ? 'gemination'
+                : 'site';
+
+    events.push({
+      id: nextId(),
+      dedupeKey: makeDedupeKey(m.chapter, m.verse, wordIdx, rule, `${m.kind}:${detail}`),
+      sessionId,
+      timestampMs: nowMs,
+      surahNumber: m.chapter,
+      ayahNumber: m.verse,
+      wordIndex: wordIdx,
+      wordLabel: resolveWordLabel?.(m.chapter, m.verse, wordIdx) ?? null,
+      rule,
+      siteClass: m.errorCode ?? m.kind,
+      detailLabel: detail,
+      certainty: 'confirmed',
+      isValidated: true,
+      priority: RULE_PRIORITY[rule],
+      repeatCount: 1,
+      exampleAudioUrls: audioFor(m.chapter, m.verse),
+      source: 'nabr',
+    });
+  }
+
+  for (const skippedKey of state.skippedKeys) {
+    const parts = skippedKey.split(':').map(Number);
+    if (parts.length !== 3 || !parts.every((n) => Number.isFinite(n) && n > 0)) continue;
+    const [ch, v, w] = parts;
+    if (!isValidLocation(ch, v)) continue;
+    const wordIdx = Math.max(0, w - 1);
+    events.push({
+      id: nextId(),
+      dedupeKey: makeDedupeKey(ch, v, wordIdx, 'word', 'skipped_word'),
+      sessionId,
+      timestampMs: nowMs,
+      surahNumber: ch,
+      ayahNumber: v,
+      wordIndex: wordIdx,
+      wordLabel: resolveWordLabel?.(ch, v, wordIdx) ?? null,
+      rule: 'word',
+      siteClass: 'skipped',
+      detailLabel: 'Skipped word reported by Nabr Live',
+      certainty: 'confirmed',
+      isValidated: true,
+      priority: RULE_PRIORITY.word,
+      repeatCount: 1,
+      exampleAudioUrls: audioFor(ch, v),
+      source: 'nabr',
+    });
+  }
+
+  if (events.length === 0 && state.surahFinished && state.confirmedKeys.size > 0) {
+    const anchorSurah = state.position?.chapter ?? state.surahNumber;
+    const anchorAyah = state.position?.verse ?? state.startAyah;
+    if (isValidLocation(anchorSurah, anchorAyah)) {
+      events.push({
+        id: nextId(),
+        dedupeKey: makeDedupeKey(anchorSurah, anchorAyah, null, 'clean', 'nabr_surah_complete'),
+        sessionId,
+        timestampMs: nowMs,
+        surahNumber: anchorSurah,
+        ayahNumber: anchorAyah,
+        wordIndex: null,
+        wordLabel: null,
+        rule: 'clean',
+        detailLabel: 'No mistakes or skipped words reported by Nabr Live.',
+        certainty: 'confirmed',
+        isValidated: true,
+        priority: RULE_PRIORITY.clean,
+        repeatCount: 1,
+        exampleAudioUrls: audioFor(anchorSurah, anchorAyah),
+        source: 'nabr',
+      });
+    }
+  }
+
+  return events;
+}
+
 export class TahsinFeedbackOrchestrator {
   private sessionId: string;
   private status: OrchestratorStatus = 'idle';
@@ -584,6 +702,28 @@ export class TahsinFeedbackOrchestrator {
   }
 
   /**
+   * Ingest live authoritative assessments from Nabr Live (Pro) so AI Coach · Gemini
+   * can explain Nabr's confirmed mistakes/skips in real time without re-judging audio.
+   */
+  public ingestNabrState(params: {
+    state: NabrWordHighlightState;
+    surahName?: string;
+    resolveWordLabel?: (surahNumber: number, ayahNumber: number, zeroBasedWordIndex: number) => string | null;
+  }): NormalizedAssessmentEvent[] {
+    if (this.destroyed || this.status === 'cancelled') return [];
+    if (params.surahName) this.surahName = params.surahName;
+    const rawEvents = buildAssessmentEventsFromNabrState({
+      state: params.state,
+      sessionId: this.sessionId,
+      resolveWordLabel: params.resolveWordLabel,
+      nowMs: this.now(),
+      getExampleAudioUrls: this.getExampleAudioUrls,
+    });
+    if (rawEvents.length === 0) return [];
+    return this.ingestEvents(rawEvents);
+  }
+
+  /**
    * Ingest pre-normalized structured assessment events (e.g. streaming provisional events
    * or unit-test fixtures). Strictly rejects malformed inputs and never invents findings.
    */
@@ -727,7 +867,7 @@ export class TahsinFeedbackOrchestrator {
     ev: NormalizedAssessmentEvent,
     nowMs: number
   ): NormalizedAssessmentEvent | null {
-    if (!ev || ev.source !== 'tajweedformer') return null;
+    if (!ev || (ev.source !== 'tajweedformer' && ev.source !== 'nabr')) return null;
     if (!isValidLocation(ev.surahNumber, ev.ayahNumber)) return null;
     if (!['site', 'madd', 'qalqalah', 'gemination', 'word', 'clean'].includes(ev.rule)) return null;
     if (!['provisional', 'uncertain', 'confirmed'].includes(ev.certainty)) return null;
@@ -853,6 +993,7 @@ export class TahsinFeedbackOrchestrator {
           language: this.language,
           mode: this.mode,
           wantAudio,
+          source: anchor?.source ?? 'tajweedformer',
           learnerQuestion,
           events: events.map((ev) => ({
             surahNumber: ev.surahNumber,

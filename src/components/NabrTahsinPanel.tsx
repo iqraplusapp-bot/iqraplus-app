@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -28,11 +28,18 @@ import { fetchAdminNabrDiagnostics, type AdminNabrDiagnostics } from '../lib/ent
 
 export type { NabrWordHighlightState } from '../lib/nabrTracker';
 
+export interface NabrTahsinPanelHandle {
+  start: () => void;
+  stop: () => void;
+  toggle: () => void;
+}
+
 interface NabrTahsinPanelProps {
   surahNumber: number;
   ayahNumber: number;
   contextLabel?: string;
   onWordStatuses?: (state: NabrWordHighlightState | null) => void;
+  onStatusChange?: (status: 'idle' | 'connecting' | 'listening' | 'reconnecting', error?: string | null) => void;
 }
 
 const COPY = {
@@ -145,12 +152,13 @@ function DiagnosticRow({ label, value, tone }: { label: string; value: string; t
   );
 }
 
-export const NabrTahsinPanel: React.FC<NabrTahsinPanelProps> = ({
+export const NabrTahsinPanel = forwardRef<NabrTahsinPanelHandle, NabrTahsinPanelProps>(({
   surahNumber,
   ayahNumber,
   contextLabel,
   onWordStatuses,
-}) => {
+  onStatusChange,
+}, ref) => {
   const { user, language, adminProAccess } = useApp();
   const c = COPY[language] ?? COPY.id;
 
@@ -356,6 +364,28 @@ export const NabrTahsinPanel: React.FC<NabrTahsinPanelProps> = ({
   };
 
   const isActive = status === 'listening' || status === 'reconnecting' || status === 'connecting';
+
+  const onStatusChangeRef = useRef(onStatusChange);
+  onStatusChangeRef.current = onStatusChange;
+  useEffect(() => {
+    onStatusChangeRef.current?.(status, errorMsg);
+  }, [status, errorMsg]);
+
+  useImperativeHandle(ref, () => ({
+    start: () => {
+      if (!activeRef.current) void startSession(surahNumber, ayahNumber);
+    },
+    stop: () => {
+      handleStop();
+    },
+    toggle: () => {
+      if (isActive || activeRef.current) {
+        handleStop();
+      } else {
+        void startSession(surahNumber, ayahNumber);
+      }
+    },
+  }));
   const isConnected = connectionState === 'connected' && status !== 'idle';
   const nabrConfigured = diagnostics?.nabr.configured ?? configured === true;
   const micReady = micState === 'ready';
@@ -581,4 +611,5 @@ export const NabrTahsinPanel: React.FC<NabrTahsinPanelProps> = ({
       <p className="text-[11px] text-[#5F6E66] dark:text-[#8E9F96]">{c.disclaimer}</p>
     </div>
   );
-};
+});
+NabrTahsinPanel.displayName = 'NabrTahsinPanel';

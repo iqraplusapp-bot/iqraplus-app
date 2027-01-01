@@ -396,6 +396,92 @@ async function run() {
     assert.equal(ans?.isFallback, false);
   });
 
+  // 10. Nabr Live Pro assessment feeds AI Coach Gemini cleanly with source='nabr'
+  await test('Nabr Live mistakes and skips map cleanly to Gemini Coach with source=nabr', async () => {
+    const { buildAssessmentEventsFromNabrState } = await import('../src/lib/tahsinFeedbackOrchestrator.ts');
+    const capturedBodies: Array<Record<string, unknown>> = [];
+    const orch = new TahsinFeedbackOrchestrator({
+      mode: 'interactive',
+      language: 'id',
+      surahNumber: 1,
+      ayahNumber: 2,
+      getExampleAudioUrls: () => ['https://cdn.islamic.network/quran/audio/128/ar.alafasy/2.mp3'],
+      fetchImpl: (async (_url, init) => {
+        capturedBodies.push(JSON.parse(String(init?.body ?? '{}')));
+        return new Response(
+          JSON.stringify({
+            displayText: 'Perhatikan mad pada kata tersebut sesuai catatan Nabr Live.',
+            spokenScript: 'Coba panjangkan sedikit lebih tenang.',
+            repeatPrompt: 'Ulangi sekali lagi ya.',
+            provider: 'gemini-helium',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }) as typeof fetch,
+    });
+
+    const nabrSample = {
+      sessionId: 7,
+      surahNumber: 1,
+      startAyah: 2,
+      confirmedKeys: new Set(['1:2:1']),
+      pendingKeys: new Set<string>(),
+      skippedKeys: new Set(['1:2:3']),
+      incorrectKeys: new Set(['1:2:2']),
+      mistakesByKey: new Map(),
+      mistakes: [
+        {
+          kind: 'tajweed' as const,
+          key: '1:2:2',
+          chapter: 1,
+          verse: 2,
+          word: 2,
+          errorCode: 'madd_short',
+          message: 'Mad kurang panjang',
+        },
+      ],
+      activeKey: '1:2:2',
+      position: { chapter: 1, verse: 2, word: 2 },
+      lastExitCode: null,
+      surahFinished: false,
+      searching: false,
+      resultCount: 2,
+      updatedAt: Date.now(),
+    };
+
+    const mapped = buildAssessmentEventsFromNabrState({
+      state: nabrSample,
+      sessionId: 's_test',
+      resolveWordLabel: () => 'لِلَّهِ',
+      getExampleAudioUrls: () => [],
+    });
+    assert.equal(mapped.length, 2);
+    assert.equal(mapped[0].source, 'nabr');
+    assert.equal(mapped[0].rule, 'madd');
+    assert.equal(mapped[0].wordIndex, 1);
+    assert.equal(mapped[0].wordLabel, 'لِلَّهِ');
+    assert.equal(mapped[1].siteClass, 'skipped');
+
+    orch.startSession(1, 2, 'Al-Fatihah');
+    orch.ingestNabrState({ state: nabrSample, surahName: 'Al-Fatihah', resolveWordLabel: () => 'لِلَّهِ' });
+    orch.setNaturalPause(true);
+    await flushMicrotasks();
+
+    assert.equal(capturedBodies.length, 1);
+    assert.equal(capturedBodies[0].source, 'nabr');
+    const snap = orch.getSnapshot();
+    assert.equal(snap.activeTutorResponse?.provider, 'gemini-helium');
+    assert.ok(snap.activeTutorResponse?.text.includes('Nabr Live'));
+
+    // Empty clean mid-stream state produces zero fabricated events
+    const emptyEvents = buildAssessmentEventsFromNabrState({
+      state: { ...nabrSample, mistakes: [], skippedKeys: new Set(), incorrectKeys: new Set() },
+      sessionId: 's_test',
+      getExampleAudioUrls: () => [],
+    });
+    assert.equal(emptyEvents.length, 0);
+  });
+
   console.log(`\n${passed} / ${passed} orchestrator tests passed.`);
 }
 

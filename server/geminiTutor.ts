@@ -20,6 +20,7 @@ const ALLOWED_RULES = new Set(['site', 'madd', 'qalqalah', 'gemination', 'word',
 const ALLOWED_CERTAINTIES = new Set(['confirmed']);
 const ALLOWED_MODES = new Set(['guided', 'interactive']);
 const ALLOWED_LANGUAGES = new Set(['id', 'en', 'ar']);
+const ALLOWED_SOURCES = new Set(['tajweedformer', 'nabr']);
 
 export interface StructuredTutorEventInput {
   surahNumber: number;
@@ -41,6 +42,7 @@ export interface GeminiTutorVoiceRequest {
   wantAudio: boolean;
   events: StructuredTutorEventInput[];
   learnerQuestion?: string;
+  source?: 'tajweedformer' | 'nabr';
 }
 
 export interface GeminiTutorVoiceResponse {
@@ -141,6 +143,10 @@ export function validateTutorVoiceRequest(raw: unknown): GeminiTutorVoiceRequest
       : 'Al-Qur\'an';
 
   const wantAudio = Boolean(body.wantAudio);
+  const rawSource = typeof body.source === 'string' ? body.source : 'tajweedformer';
+  const source: 'tajweedformer' | 'nabr' = ALLOWED_SOURCES.has(rawSource)
+    ? (rawSource as 'tajweedformer' | 'nabr')
+    : 'tajweedformer';
   const learnerQuestion =
     typeof body.learnerQuestion === 'string' && body.learnerQuestion.trim()
       ? body.learnerQuestion.trim().slice(0, 400)
@@ -224,6 +230,7 @@ export function validateTutorVoiceRequest(raw: unknown): GeminiTutorVoiceRequest
     wantAudio,
     events,
     learnerQuestion,
+    source,
   };
 }
 
@@ -281,22 +288,24 @@ export async function generateGeminiTutorCoaching(
   const { label: langLabel, ttsLocale } = getLanguageConfig(req.language);
   const ai = getTextClient(apiKey);
 
+  const engineName = req.source === 'nabr' ? 'Nabr Live' : 'TajweedFormer';
   const systemInstruction = [
-    `You are a calm, encouraging Quran recitation tutor inside iqra+.`,
+    `You are a calm, encouraging Quran recitation tutor (AI Coach · Gemini) inside iqra+.`,
     `Language: ${langLabel}.`,
     `Mode: ${req.mode}.`,
+    `Authoritative backend assessor: ${engineName}.`,
     `STRICT RULES:`,
-    `1. ONLY explain the confirmed structured TajweedFormer events provided below. NEVER invent new mistakes, NEVER independently grade or score the learner's recitation, and NEVER claim an unflagged word was wrong.`,
+    `1. ONLY explain the confirmed structured ${engineName} events provided below. NEVER invent new mistakes, NEVER independently grade or score the learner's recitation, and NEVER claim an unflagged word was wrong.`,
     `2. NEVER use religious ruling wording (no "haram", "sinful", "invalid", "sah/batal"). Frame tips gently as practice cues.`,
     `3. NEVER recite or alter Qur'an Arabic verses in spokenScript; refer learners to the verified Qari audio button when an example is helpful.`,
     `4. Keep spokenScript short (1-2 calm sentences, plain text, no markdown, no bullet lists, no technical LLR numbers).`,
-    `5. In repeatPrompt, gently ask the learner to try the spot again and wait for the next TajweedFormer check.`,
+    `5. In repeatPrompt, gently ask the learner to try the spot again and wait for the next ${engineName} check.`,
     `6. If rule is "clean", offer brief encouragement and one gentle steady-breathing or listening habit.`,
   ].join('\n');
 
   const promptParts = [
     `Surah: ${req.surahName}`,
-    `Confirmed structured events from TajweedFormer:`,
+    `Confirmed structured events from ${engineName}:`,
     formatStructuredEvents(req.events),
   ];
   if (req.learnerQuestion) {

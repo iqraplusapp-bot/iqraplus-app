@@ -25,6 +25,31 @@ export type MushafWordHighlight =
   | 'review';
 
 /**
+ * Unified visual highlight palette shared across Nabr Live (Pro) and
+ * Quran Lab TajweedFormer (Free) so both engines look identical on the Mushaf.
+ */
+export const MUSHAF_HIGHLIGHT_CLASSES: Record<MushafWordHighlight, string> = {
+  none: 'hover:bg-black/[0.04] dark:hover:bg-white/[0.05]',
+  pending:
+    'bg-sky-100 dark:bg-sky-900/60 text-sky-950 dark:text-sky-50 ring-2 ring-sky-500 dark:ring-sky-400 shadow-sm',
+  confirmed:
+    'bg-emerald-100/85 dark:bg-emerald-900/45 text-emerald-950 dark:text-emerald-100',
+  incorrect:
+    'bg-rose-100 dark:bg-rose-900/50 text-rose-950 dark:text-rose-100 underline decoration-wavy decoration-rose-600 dark:decoration-rose-400 underline-offset-4',
+  skipped:
+    'bg-orange-100 dark:bg-orange-900/50 text-orange-950 dark:text-orange-100 underline decoration-dotted decoration-orange-600 dark:decoration-orange-400 underline-offset-4',
+  review:
+    'bg-rose-100 dark:bg-rose-900/50 text-rose-950 dark:text-rose-100 underline decoration-wavy decoration-rose-600 dark:decoration-rose-400 underline-offset-4',
+};
+
+export const MUSHAF_HIGHLIGHT_SWATCHES = [
+  { key: 'confirmed', swatchClass: 'bg-emerald-400 dark:bg-emerald-500', textClass: 'text-emerald-700 dark:text-emerald-300' },
+  { key: 'pending', swatchClass: 'bg-sky-400 dark:bg-sky-500', textClass: 'text-sky-700 dark:text-sky-300' },
+  { key: 'skipped', swatchClass: 'bg-orange-400 dark:bg-orange-500', textClass: 'text-orange-700 dark:text-orange-300' },
+  { key: 'review', swatchClass: 'bg-rose-400 dark:bg-rose-500', textClass: 'text-rose-700 dark:text-rose-300' },
+] as const;
+
+/**
  * Pure mapper converting authoritative engine outputs onto mushaf word badges.
  * - Quran Lab TajweedFormer: post-take EngineResult flags keyed by 0-based word index.
  * - Nabr Live (Pro): TILAWA_RESULT word ids `surah:ayah:word` (1-based), see nabrTracker.ts.

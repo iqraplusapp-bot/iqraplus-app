@@ -28,8 +28,10 @@ import {
   Shuffle,
   SlidersHorizontal,
   Sparkles,
+  Square,
   Trash2,
   Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import { useApp } from '../contexts/AppContext';
@@ -49,12 +51,18 @@ import { WaqfBadges, WaqfLegendStrip } from './WaqfGlyph';
 import {
   buildQuranWordOrdinals,
   countEngineFlags,
+  getEngineFlaggedWordMap,
   getWordHighlightStatus,
+  MUSHAF_HIGHLIGHT_CLASSES,
   type MushafWordHighlight,
 } from '../lib/wordHighlight';
 import { parseNabrWordKey } from '../lib/nabrTracker';
-import { NabrTahsinPanel, type NabrWordHighlightState } from './NabrTahsinPanel';
-import { TajweedFormerPanel } from './TajweedFormerPanel';
+import { NabrTahsinPanel, type NabrTahsinPanelHandle, type NabrWordHighlightState } from './NabrTahsinPanel';
+import { TajweedFormerPanel, type TajweedFormerPanelHandle } from './TajweedFormerPanel';
+import {
+  TahsinFeedbackOrchestrator,
+  type OrchestratorSnapshot,
+} from '../lib/tahsinFeedbackOrchestrator';
 import {
   accuracyHintToScore,
   GeminiTahsinCoach,
@@ -160,6 +168,8 @@ interface PracticeMistakeItem {
   aspect: GeminiTahsinFocusPoint['aspect'];
   tip: string;
   createdAt: string;
+  source?: 'gemini' | 'quranlab' | 'nabr' | 'drill';
+  repeatCount?: number;
 }
 
 interface SessionResumeData {
@@ -252,19 +262,7 @@ function isArabicTokenMatch(targetNorm: string, spokenNorm: string): boolean {
   return false;
 }
 
-const HIGHLIGHT_CLASS: Record<MushafWordHighlight, string> = {
-  none: 'hover:bg-black/[0.04] dark:hover:bg-white/[0.05]',
-  pending:
-    'bg-sky-100 dark:bg-sky-900/60 text-sky-950 dark:text-sky-50 ring-2 ring-sky-500 dark:ring-sky-400 shadow-sm',
-  confirmed:
-    'bg-emerald-100/85 dark:bg-emerald-900/45 text-emerald-950 dark:text-emerald-100',
-  incorrect:
-    'bg-rose-100 dark:bg-rose-900/50 text-rose-950 dark:text-rose-100 underline decoration-wavy decoration-rose-600 dark:decoration-rose-400 underline-offset-4',
-  skipped:
-    'bg-orange-100 dark:bg-orange-900/50 text-orange-950 dark:text-orange-100 underline decoration-dotted decoration-orange-600 dark:decoration-orange-400 underline-offset-4',
-  review:
-    'bg-amber-100 dark:bg-amber-900/55 text-amber-950 dark:text-amber-100 underline decoration-wavy decoration-amber-600 dark:decoration-amber-400 underline-offset-4',
-};
+const HIGHLIGHT_CLASS: Record<MushafWordHighlight, string> = MUSHAF_HIGHLIGHT_CLASSES;
 
 const WordHighlightLegend: React.FC<{ language: AppLanguage; className?: string }> = ({
   language,
@@ -282,19 +280,15 @@ const WordHighlightLegend: React.FC<{ language: AppLanguage; className?: string 
       </span>
       <span className="inline-flex items-center gap-1.5">
         <mark className="inline-block w-3 h-3 rounded-xs bg-sky-100 dark:bg-sky-900/60 ring-1 ring-sky-500 dark:ring-sky-400" />
-        <span>{label('Reading now', 'تُقرأ الآن', 'Sedang dibaca')}</span>
-      </span>
-      <span className="inline-flex items-center gap-1.5">
-        <mark className="inline-block w-3 h-3 rounded-xs bg-rose-100 dark:bg-rose-900/60 underline decoration-wavy decoration-rose-600" />
-        <span>{label('Incorrect', 'خطأ', 'Salah')}</span>
+        <span>{label('Following', 'جارٍ التتبع', 'Diikuti')}</span>
       </span>
       <span className="inline-flex items-center gap-1.5">
         <mark className="inline-block w-3 h-3 rounded-xs bg-orange-100 dark:bg-orange-900/60 underline decoration-dotted decoration-orange-600" />
         <span>{label('Skipped', 'متروك', 'Terlewat')}</span>
       </span>
       <span className="inline-flex items-center gap-1.5">
-        <mark className="inline-block w-3 h-3 rounded-xs bg-amber-100 dark:bg-amber-900/60 underline decoration-wavy decoration-amber-600" />
-        <span>{label('Needs practice', 'تحتاج مراجعة', 'Perlu latihan')}</span>
+        <mark className="inline-block w-3 h-3 rounded-xs bg-rose-100 dark:bg-rose-900/60 underline decoration-wavy decoration-rose-600" />
+        <span>{label('Needs review', 'للمراجعة', 'Perlu latihan')}</span>
       </span>
     </div>
   );
@@ -431,7 +425,7 @@ const COPY: Record<
     tabPage: 'Halaman',
     juzLabel: (n) => `Juz ${n}`,
     mode1: '1 Ayat',
-    mode7: '7 Ayat',
+    mode7: 'Semua Ayat',
     modeMushaf: 'Mushaf',
     viewModeSection: 'Tampilan Halaman',
     pageLabel: 'Hal',
@@ -551,7 +545,7 @@ const COPY: Record<
     tabPage: 'Page',
     juzLabel: (n) => `Juz ${n}`,
     mode1: '1 Ayah',
-    mode7: '7 Ayahs',
+    mode7: 'Full Surah',
     modeMushaf: 'Mushaf',
     viewModeSection: 'Page Layout',
     pageLabel: 'Page',
@@ -671,7 +665,7 @@ const COPY: Record<
     tabPage: 'صفحة',
     juzLabel: (n) => `الجزء ${n}`,
     mode1: 'آية واحدة',
-    mode7: '٧ آيات',
+    mode7: 'السورة كاملة',
     modeMushaf: 'مصحف',
     viewModeSection: 'عرض الصفحة',
     pageLabel: 'ص',
@@ -842,6 +836,20 @@ export const TadarusView: React.FC = () => {
   const [geminiLiveMode, setGeminiLiveMode] = useState(true);
   const [autoKhatamPrompt, setAutoKhatamPrompt] = useState<boolean>(() => loadAutoKhatamPref());
   const [classicSheetOpen, setClassicSheetOpen] = useState(false);
+  const nabrPanelRef = useRef<NabrTahsinPanelHandle | null>(null);
+  const tajweedPanelRef = useRef<TajweedFormerPanelHandle | null>(null);
+  const [nabrLiveStatus, setNabrLiveStatus] = useState<'idle' | 'connecting' | 'listening' | 'reconnecting'>('idle');
+  const [tajweedLiveStatus, setTajweedLiveStatus] = useState<'idle' | 'loading' | 'listening' | 'finishing'>('idle');
+  const lastEngineErrorRef = useRef<string | null>(null);
+  const nabrOrchestratorRef = useRef<TahsinFeedbackOrchestrator | null>(null);
+  const nabrPauseTimerRef = useRef<number | null>(null);
+  const [nabrTutorSnap, setNabrTutorSnap] = useState<OrchestratorSnapshot | null>(null);
+  const [nabrTutorVoice, setNabrTutorVoice] = useState(true);
+  const [nabrTutorDismissedId, setNabrTutorDismissedId] = useState<string | null>(null);
+  const [nabrQuestionDraft, setNabrQuestionDraft] = useState('');
+  const [tajweedTutorSnap, setTajweedTutorSnap] = useState<OrchestratorSnapshot | null>(null);
+  const [tajweedTutorDismissedId, setTajweedTutorDismissedId] = useState<string | null>(null);
+  const [tajweedLivePreview, setTajweedLivePreview] = useState<{ settled: string; tentative: string } | null>(null);
 
   // Real-time Auto-Follow Highlight Marks & Auto-Scroll
   const [isLiveReciting, setIsLiveReciting] = useState(false);
@@ -883,8 +891,9 @@ export const TadarusView: React.FC = () => {
   const [engineRef, setEngineRef] = useState<{ surahNumber: number; ayahNumber: number } | null>(null);
   const [nabrState, setNabrState] = useState<NabrWordHighlightState | null>(null);
 
-  // Gemini AI Coach word focus hints + Mistake Log
+  // Gemini AI Coach word focus hints + Mistake Log (locked to the exact assessed ayah)
   const [geminiFocusMap, setGeminiFocusMap] = useState<Record<string, string>>({});
+  const [geminiFocusRef, setGeminiFocusRef] = useState<{ surahNumber: number; ayahNumber: number } | null>(null);
   const [mistakeLog, setMistakeLog] = useState<PracticeMistakeItem[]>(() => loadMistakeLog());
 
   // Unified End-of-Session Resume + Setor Khatam Modal state
@@ -892,6 +901,20 @@ export const TadarusView: React.FC = () => {
   const [khatamModalNote, setKhatamModalNote] = useState('');
   const [khatamModalSaving, setKhatamModalSaving] = useState(false);
   const nabrPromptedKeyRef = useRef<string>('');
+  const loggedNabrMistakeKeysRef = useRef<Set<string>>(new Set());
+  const pendingLoopRef = useRef<{ surahNumber: number; ayahNumber: number; loops: 1 | 3 | 5 | 10 } | null>(null);
+  const followAyahRef = useRef<{ surahNumber: number; ayahNumber: number } | null>(null);
+  const followWordCursorRef = useRef<number>(-1);
+  const autoAdvanceTimerRef = useRef<number | null>(null);
+  const pendingAutoPlaySurahRef = useRef<{ surahNumber: number; slow: boolean; qari?: QariId } | null>(null);
+  const pendingAutoPlayPageRef = useRef<{ page: number; slow: boolean; qari?: QariId } | null>(null);
+  const mushafAyahsRef = useRef<MushafPageAyah[]>([]);
+  const mushafPageRef = useRef<number>(mushafPage);
+  const playAyahSequenceRef = useRef<((ayahNum: number, slow: boolean, overrideQari?: QariId) => void) | null>(null);
+  const playMushafSequenceRef = useRef<((surahNum: number, ayahNum: number, slow: boolean, overrideQari?: QariId) => void) | null>(null);
+  const scheduleAutoAdvanceOnPassRef = useRef<((fromSurah: number, fromAyah: number, delayMs?: number) => void) | null>(null);
+  const nabrActiveRef = useRef(false);
+  const activeEngineRef = useRef(activeEngine);
 
   const [lastDurationSec, setLastDurationSec] = useState(0);
   const [playingQari, setPlayingQari] = useState(false);
@@ -955,6 +978,58 @@ export const TadarusView: React.FC = () => {
   useEffect(() => {
     loopEndRef.current = loopEnd;
   }, [loopEnd]);
+  useEffect(() => {
+    mushafAyahsRef.current = mushafAyahs;
+  }, [mushafAyahs]);
+  useEffect(() => {
+    mushafPageRef.current = mushafPage;
+  }, [mushafPage]);
+  useEffect(() => {
+    activeEngineRef.current = activeEngine;
+  }, [activeEngine]);
+  useEffect(() => {
+    nabrActiveRef.current = Boolean(nabrState && !nabrState.surahFinished);
+  }, [nabrState]);
+
+  // Pro Mode: initialize the unified AI Coach · Gemini orchestrator that consumes
+  // authoritative Nabr Live backend assessments (never re-judging audio).
+  useEffect(() => {
+    const orch = new TahsinFeedbackOrchestrator({
+      mode: 'interactive',
+      language,
+      surahNumber: selectedSurah,
+      surahName: SURAHS.find((s) => s.number === selectedSurah)?.name ?? `Surah ${selectedSurah}`,
+      ayahNumber: selectedAyahNum,
+      voiceEnabled: nabrTutorVoice,
+      dedupeCooldownMs: 12000,
+      onStateChange: (snap) => setNabrTutorSnap(snap),
+    });
+    nabrOrchestratorRef.current = orch;
+    setNabrTutorSnap(orch.getSnapshot());
+    return () => {
+      if (nabrPauseTimerRef.current !== null) {
+        window.clearTimeout(nabrPauseTimerRef.current);
+        nabrPauseTimerRef.current = null;
+      }
+      orch.destroy();
+      nabrOrchestratorRef.current = null;
+    };
+    // Initialize once on mount; language, voice, and location sync in effects below.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    nabrOrchestratorRef.current?.setLanguage(language);
+  }, [language]);
+
+  useEffect(() => {
+    nabrOrchestratorRef.current?.setVoiceEnabled(nabrTutorVoice);
+  }, [nabrTutorVoice]);
+
+  useEffect(() => {
+    const sMeta = SURAHS.find((s) => s.number === selectedSurah);
+    nabrOrchestratorRef.current?.setContext(selectedSurah, selectedAyahNum, sMeta?.name);
+  }, [selectedSurah, selectedAyahNum]);
   useEffect(() => {
     if (!targetClassId && submitClassOptions.length > 0) {
       setTargetClassId(submitClassOptions[0].classId);
@@ -1039,6 +1114,12 @@ export const TadarusView: React.FC = () => {
 
   const stopQariPlayback = useCallback(() => {
     autoPlayActiveRef.current = false;
+    pendingAutoPlaySurahRef.current = null;
+    pendingAutoPlayPageRef.current = null;
+    if (autoAdvanceTimerRef.current !== null) {
+      window.clearTimeout(autoAdvanceTimerRef.current);
+      autoAdvanceTimerRef.current = null;
+    }
     if (qariAudioRef.current) {
       try {
         qariAudioRef.current.pause();
@@ -1079,10 +1160,17 @@ export const TadarusView: React.FC = () => {
 
   useEffect(() => {
     let active = true;
-    stopQariPlayback();
+    const resumeAutoPlay =
+      pendingAutoPlaySurahRef.current?.surahNumber === selectedSurah
+        ? pendingAutoPlaySurahRef.current
+        : null;
+    if (!resumeAutoPlay) {
+      stopQariPlayback();
+    }
     fetchSurahAyahs(selectedSurah).then((res) => {
       if (!active) return;
       setAyahs(res.ayahs);
+      ayahsRef.current = res.ayahs;
       const targetNum =
         pendingJumpAyah && res.ayahs.some((a) => a.number === pendingJumpAyah)
           ? pendingJumpAyah
@@ -1097,7 +1185,23 @@ export const TadarusView: React.FC = () => {
       setEngineRef(null);
       setNabrState(null);
       setGeminiFocusMap({});
+      setGeminiFocusRef(null);
+      followAyahRef.current = { surahNumber: selectedSurah, ayahNumber: targetNum };
+      followWordCursorRef.current = -1;
+      followCursorRef.current = -1;
+      lastScrolledKeyRef.current = null;
+      setActiveFollowKey(null);
+      const empty = new Set<string>();
+      followedKeysRef.current = empty;
+      setFollowedKeys(empty);
       setSubmitMsg(null);
+      if (resumeAutoPlay) {
+        pendingAutoPlaySurahRef.current = null;
+        autoPlayActiveRef.current = true;
+        window.requestAnimationFrame(() => {
+          playAyahSequenceRef.current?.(targetNum, resumeAutoPlay.slow, resumeAutoPlay.qari);
+        });
+      }
     });
     return () => {
       active = false;
@@ -1130,22 +1234,31 @@ export const TadarusView: React.FC = () => {
   useEffect(() => {
     if (studioMode !== 'mushaf') return;
     let active = true;
+    const resumePagePlay =
+      pendingAutoPlayPageRef.current?.page === mushafPage ? pendingAutoPlayPageRef.current : null;
     setMushafLoading(true);
     setMushafPageInput(String(mushafPage));
     fetchMushafPage(mushafPage)
       .then((res) => {
         if (!active) return;
         setMushafAyahs(res.ayahs);
+        mushafAyahsRef.current = res.ayahs;
         setMushafSource(res.source);
         const first = res.ayahs[0];
         if (first) {
           setMushafFocusRef({ surahNumber: first.surahNumber, ayahNumber: first.number });
+          followAyahRef.current = { surahNumber: first.surahNumber, ayahNumber: first.number };
           lastMushafSyncedSurahRef.current = first.surahNumber;
         }
         setEngineResult(null);
         setEngineRef(null);
-        setNabrState(null);
+        // Preserve active Nabr highlights only when flowing continuously across pages.
+        if (!(activeEngineRef.current === 'nabr' && nabrActiveRef.current)) {
+          setNabrState(null);
+        }
         setGeminiFocusMap({});
+        setGeminiFocusRef(null);
+        followWordCursorRef.current = -1;
         followCursorRef.current = -1;
         lastScrolledKeyRef.current = null;
         setActiveFollowKey(null);
@@ -1153,6 +1266,13 @@ export const TadarusView: React.FC = () => {
         followedKeysRef.current = empty;
         setFollowedKeys(empty);
         nabrPromptedKeyRef.current = '';
+        if (resumePagePlay && first) {
+          pendingAutoPlayPageRef.current = null;
+          autoPlayActiveRef.current = true;
+          window.requestAnimationFrame(() => {
+            playMushafSequenceRef.current?.(first.surahNumber, first.number, resumePagePlay.slow, resumePagePlay.qari);
+          });
+        }
       })
       .finally(() => {
         if (active) setMushafLoading(false);
@@ -1166,7 +1286,7 @@ export const TadarusView: React.FC = () => {
     if (ayahs.length === 0) return [];
     const startIdx = Math.max(0, ayahs.findIndex((a) => a.number === selectedAyahNum));
     return studioMode === 'live'
-      ? ayahs.slice(startIdx, startIdx + 7)
+      ? ayahs
       : ayahs.slice(startIdx, startIdx + 1);
   }, [ayahs, selectedAyahNum, studioMode]);
 
@@ -1310,6 +1430,8 @@ export const TadarusView: React.FC = () => {
 
   const resetAutoFollow = useCallback(() => {
     followCursorRef.current = -1;
+    followWordCursorRef.current = -1;
+    followAyahRef.current = null;
     lastScrolledKeyRef.current = null;
     setActiveFollowKey(null);
     const empty = new Set<string>();
@@ -1326,7 +1448,48 @@ export const TadarusView: React.FC = () => {
         .filter((t) => t.length >= 2);
       if (tokens.length === 0) return;
 
-      let cursor = followCursorRef.current;
+      // Determine the single active ayah so highlights NEVER jump to another ayah
+      // even when words sound identical.
+      let target: { surahNumber: number; ayahNumber: number } | null = null;
+      if (studioMode === 'focus') {
+        target = { surahNumber: selectedSurah, ayahNumber: selectedAyahNum };
+      } else if (studioMode === 'mushaf') {
+        const cur = followAyahRef.current;
+        if (cur && mushafAyahs.some((a) => a.surahNumber === cur.surahNumber && a.number === cur.ayahNumber)) {
+          target = cur;
+        } else if (
+          mushafFocusRef &&
+          mushafAyahs.some((a) => a.surahNumber === mushafFocusRef.surahNumber && a.number === mushafFocusRef.ayahNumber)
+        ) {
+          target = mushafFocusRef;
+        } else if (mushafAyahs[0]) {
+          target = { surahNumber: mushafAyahs[0].surahNumber, ayahNumber: mushafAyahs[0].number };
+        }
+      } else {
+        const cur = followAyahRef.current;
+        if (cur && cur.surahNumber === selectedSurah && ayahs.some((a) => a.number === cur.ayahNumber)) {
+          target = cur;
+        } else {
+          target = { surahNumber: selectedSurah, ayahNumber: selectedAyahNum };
+        }
+      }
+      if (!target) return;
+
+      if (
+        !followAyahRef.current ||
+        followAyahRef.current.surahNumber !== target.surahNumber ||
+        followAyahRef.current.ayahNumber !== target.ayahNumber
+      ) {
+        followAyahRef.current = target;
+        followWordCursorRef.current = -1;
+      }
+
+      const ayahWords = flatVisibleWords.filter(
+        (w) => w.surahNumber === target!.surahNumber && w.ayahNumber === target!.ayahNumber
+      );
+      if (ayahWords.length === 0) return;
+
+      let cursor = followWordCursorRef.current;
       const nextFollowed = new Set(followedKeysRef.current);
       const isGemini = source === 'gemini';
       const scanTokens = (toks: string[], span: number) => {
@@ -1334,16 +1497,16 @@ export const TadarusView: React.FC = () => {
         for (const spk of toks) {
           const isFirstLock = cursor < 0;
           const searchStart = isFirstLock ? 0 : cursor + 1;
-          if (searchStart >= flatVisibleWords.length) break;
+          if (searchStart >= ayahWords.length) break;
           const searchEnd = isFirstLock
-            ? Math.min(flatVisibleWords.length, 48)
-            : Math.min(flatVisibleWords.length, searchStart + span);
+            ? Math.min(ayahWords.length, 6)
+            : Math.min(ayahWords.length, searchStart + span);
           for (let i = searchStart; i < searchEnd; i++) {
-            const target = flatVisibleWords[i].norm;
-            if (!isArabicTokenMatch(target, spk)) continue;
-            const fillStart = cursor >= 0 ? cursor : i;
+            const targetNorm = ayahWords[i].norm;
+            if (!isArabicTokenMatch(targetNorm, spk)) continue;
+            const fillStart = cursor >= 0 ? cursor : 0;
             for (let j = fillStart; j <= i; j++) {
-              nextFollowed.add(flatVisibleWords[j].key);
+              nextFollowed.add(ayahWords[j].key);
             }
             cursor = i;
             advanced = true;
@@ -1354,18 +1517,19 @@ export const TadarusView: React.FC = () => {
       };
 
       if (isGemini) {
-        scanTokens(tokens.slice(-18), 18);
+        scanTokens(tokens.slice(-12), 8);
       } else if (cursor < 0) {
-        scanTokens(tokens.slice(-6), 10);
+        scanTokens(tokens.slice(-4), 5);
       } else {
-        const hit = scanTokens(tokens.slice(-4), 6);
+        const hit = scanTokens(tokens.slice(-3), 4);
         if (!hit) {
-          scanTokens(tokens.slice(-6), 10);
+          scanTokens(tokens.slice(-5), 6);
         }
       }
 
-      if (cursor >= 0 && cursor < flatVisibleWords.length) {
-        const matched = flatVisibleWords[cursor];
+      if (cursor >= 0 && cursor < ayahWords.length) {
+        const matched = ayahWords[cursor];
+        followWordCursorRef.current = cursor;
         followCursorRef.current = cursor;
         followedKeysRef.current = nextFollowed;
         setFollowedKeys(nextFollowed);
@@ -1378,9 +1542,37 @@ export const TadarusView: React.FC = () => {
           );
         }
         scrollToWordKey(matched.key);
+
+        // Only advance sequentially AFTER reaching the final word of this ayah.
+        if (cursor >= ayahWords.length - 1 && studioMode !== 'focus') {
+          if (studioMode === 'mushaf') {
+            const idx = mushafAyahs.findIndex(
+              (a) => a.surahNumber === target!.surahNumber && a.number === target!.ayahNumber
+            );
+            const nextOnPage = idx >= 0 ? mushafAyahs[idx + 1] : undefined;
+            if (nextOnPage) {
+              followAyahRef.current = { surahNumber: nextOnPage.surahNumber, ayahNumber: nextOnPage.number };
+              followWordCursorRef.current = -1;
+              setMushafFocusRef({ surahNumber: nextOnPage.surahNumber, ayahNumber: nextOnPage.number });
+            } else if (mushafPage < 604) {
+              setMushafPage((p) => Math.min(604, p + 1));
+            }
+          } else {
+            const idx = ayahs.findIndex((a) => a.number === target!.ayahNumber);
+            const nextAyah = idx >= 0 ? ayahs[idx + 1] : undefined;
+            if (nextAyah) {
+              followAyahRef.current = { surahNumber: selectedSurah, ayahNumber: nextAyah.number };
+              followWordCursorRef.current = -1;
+              setSelectedAyahNum(nextAyah.number);
+            } else if (selectedSurah < 114) {
+              setPendingJumpAyah(1);
+              setSelectedSurah((s) => Math.min(114, s + 1));
+            }
+          }
+        }
       }
     },
-    [flatVisibleWords, scrollToWordKey, studioMode]
+    [ayahs, flatVisibleWords, mushafAyahs, mushafFocusRef, mushafPage, scrollToWordKey, selectedAyahNum, selectedSurah, studioMode]
   );
 
   const openResumeDialog = useCallback(
@@ -1447,13 +1639,114 @@ export const TadarusView: React.FC = () => {
     ]
   );
 
+  const mapNoteToAspect = (raw: string): GeminiTahsinFocusPoint['aspect'] => {
+    const low = raw.toLowerCase();
+    if (low.includes('madd') || low.includes('mad') || low.includes('long') || low.includes('short')) return 'mad';
+    if (low.includes('ghunnah') || low.includes('gemination') || low.includes('ikhfa') || low.includes('idgham') || low.includes('iqlab')) return 'ghunnah';
+    if (low.includes('vowel') || low.includes('harakat') || low.includes('sub')) return 'harakat';
+    if (low.includes('qalqalah') || low.includes('cons') || low.includes('letter') || low.includes('makhraj')) return 'makhraj';
+    return 'kelancaran';
+  };
+
+  const resolveArabicWordAt = useCallback(
+    (surahNum: number, ayahNum: number, zeroBasedIndex: number): string | null => {
+      const candidate =
+        (surahNum === surahRef.current ? ayahsRef.current.find((a) => a.number === ayahNum)?.arabic : undefined) ??
+        mushafAyahs.find((a) => a.surahNumber === surahNum && a.number === ayahNum)?.arabic;
+      if (!candidate) return null;
+      const clean = stripLeadingBismillah(candidate, surahNum, ayahNum);
+      const rawTokens = clean.split(/\s+/).filter(Boolean);
+      const ordinals = buildQuranWordOrdinals(rawTokens);
+      const tokIdx = ordinals.findIndex((ord) => ord === zeroBasedIndex);
+      if (tokIdx < 0) return null;
+      return splitWordAndWaqf(rawTokens[tokIdx]).base || rawTokens[tokIdx];
+    },
+    [mushafAyahs]
+  );
+
+  const appendMistakeItems = useCallback((fresh: PracticeMistakeItem[]) => {
+    if (fresh.length === 0) return;
+    setMistakeLog((prev) => {
+      const seen = new Set<string>();
+      const merged: PracticeMistakeItem[] = [];
+      for (const item of [...fresh, ...prev]) {
+        const key = `${item.source ?? 'gemini'}|${item.surahNumber}:${item.ayahNumber}|${item.word}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        merged.push(item);
+        if (merged.length >= 40) break;
+      }
+      saveMistakeLog(merged);
+      return merged;
+    });
+  }, []);
+
+  const logDrillToHistory = useCallback(
+    (surahNum: number, ayahNum: number, loops: number) => {
+      const meta = SURAHS.find((s) => s.number === surahNum);
+      const stamp = new Date().toISOString().slice(0, 10);
+      const tip =
+        language === 'en'
+          ? `Qari repeat drill (${loops}×)`
+          : language === 'ar'
+            ? `تدريب تكرار القارئ (${loops}×)`
+            : `Latihan ulang Qari (${loops}×)`;
+      appendMistakeItems([
+        {
+          id: `dr_${Date.now()}_${surahNum}_${ayahNum}`,
+          surahNumber: surahNum,
+          surahName: meta?.name ?? `Surah ${surahNum}`,
+          ayahNumber: ayahNum,
+          word: `${loops}×`,
+          aspect: 'kelancaran',
+          tip,
+          createdAt: stamp,
+          source: 'drill',
+          repeatCount: loops,
+        },
+      ]);
+    },
+    [appendMistakeItems, language]
+  );
+
   const handleEngineResult = useCallback(
     (result: EngineResult | null, ref: { surahNumber: number; ayahNumber: number }) => {
       setEngineResult(result);
       setEngineRef(result ? ref : null);
       if (!result) return;
+      // Clear temporary live-follow marks so only validated TajweedFormer highlights stand.
+      resetAutoFollow();
+      setTajweedLivePreview(null);
+      const flaggedMap = getEngineFlaggedWordMap(result);
       const flagCount = countEngineFlags(result);
+      if (flaggedMap.size > 0) {
+        const meta = SURAHS.find((s) => s.number === ref.surahNumber);
+        const stamp = new Date().toISOString().slice(0, 10);
+        const fresh: PracticeMistakeItem[] = [];
+        flaggedMap.forEach((notes, wordIdx) => {
+          const arabicWord =
+            resolveArabicWordAt(ref.surahNumber, ref.ayahNumber, wordIdx) ??
+            (language === 'en' ? `Word ${wordIdx + 1}` : language === 'ar' ? `كلمة ${wordIdx + 1}` : `Kata ${wordIdx + 1}`);
+          const noteStr = notes.join(', ');
+          fresh.push({
+            id: `ql_${Date.now()}_${ref.surahNumber}_${ref.ayahNumber}_${wordIdx}`,
+            surahNumber: ref.surahNumber,
+            surahName: meta?.name ?? `Surah ${ref.surahNumber}`,
+            ayahNumber: ref.ayahNumber,
+            word: arabicWord,
+            aspect: mapNoteToAspect(noteStr),
+            tip: noteStr,
+            createdAt: stamp,
+            source: 'quranlab',
+          });
+        });
+        appendMistakeItems(fresh);
+      }
       const clean = flagCount === 0;
+      if (clean && (studioMode === 'focus' || studioMode === 'mushaf')) {
+        scheduleAutoAdvanceOnPassRef.current?.(ref.surahNumber, ref.ayahNumber, 1300);
+        return;
+      }
       openResumeDialog({
         engineLabel: 'TajweedFormer',
         badgeText: clean
@@ -1474,13 +1767,80 @@ export const TadarusView: React.FC = () => {
         canLogKhatam: clean,
       });
     },
-    [language, openResumeDialog]
+    [appendMistakeItems, language, openResumeDialog, resetAutoFollow, resolveArabicWordAt, studioMode]
   );
 
-  const handleNabrStatuses = useCallback((state: NabrWordHighlightState | null) => {
-    setNabrState(state);
-    if (!state) nabrPromptedKeyRef.current = '';
-  }, []);
+  const handleNabrStatuses = useCallback(
+    (state: NabrWordHighlightState | null) => {
+      setNabrState(state);
+      if (!state) {
+        nabrPromptedKeyRef.current = '';
+        loggedNabrMistakeKeysRef.current.clear();
+        setNabrTutorDismissedId(null);
+        if (nabrPauseTimerRef.current !== null) {
+          window.clearTimeout(nabrPauseTimerRef.current);
+          nabrPauseTimerRef.current = null;
+        }
+        nabrOrchestratorRef.current?.cancel();
+        return;
+      }
+      if (state.mistakes.length > 0) {
+        const stamp = new Date().toISOString().slice(0, 10);
+        const fresh: PracticeMistakeItem[] = [];
+        for (const m of state.mistakes) {
+          const dedupeKey = `${state.sessionId}:${m.chapter}:${m.verse}:${m.word}:${m.kind}`;
+          if (loggedNabrMistakeKeysRef.current.has(dedupeKey)) continue;
+          loggedNabrMistakeKeysRef.current.add(dedupeKey);
+          const meta = SURAHS.find((s) => s.number === m.chapter);
+          const arabicWord =
+            resolveArabicWordAt(m.chapter, m.verse, Math.max(0, m.word - 1)) ??
+            (language === 'en' ? `Word ${m.word}` : language === 'ar' ? `كلمة ${m.word}` : `Kata ${m.word}`);
+          const tipText = m.message || `${m.kind}${m.errorCode ? ` (${m.errorCode})` : ''}`;
+          fresh.push({
+            id: `nb_${Date.now()}_${m.chapter}_${m.verse}_${m.word}_${m.kind}`,
+            surahNumber: m.chapter,
+            surahName: meta?.name ?? `Surah ${m.chapter}`,
+            ayahNumber: m.verse,
+            word: arabicWord,
+            aspect: m.kind === 'letter' ? 'makhraj' : m.kind === 'substitution' ? 'harakat' : mapNoteToAspect(tipText),
+            tip: tipText,
+            createdAt: stamp,
+            source: 'nabr',
+          });
+        }
+        if (fresh.length > 0) appendMistakeItems(fresh);
+      }
+
+      // Sync Nabr Live's authoritative backend assessments into AI Coach · Gemini in real time.
+      const orch = nabrOrchestratorRef.current;
+      if (orch) {
+        const curSnap = orch.getSnapshot();
+        const anchorSurah = state.position?.chapter ?? state.surahNumber;
+        const anchorAyah = state.position?.verse ?? state.startAyah;
+        const meta = SURAHS.find((s) => s.number === anchorSurah);
+        if (curSnap.status === 'idle' || curSnap.status === 'cancelled') {
+          orch.startSession(anchorSurah, anchorAyah, meta?.name);
+        }
+        const ingested = orch.ingestNabrState({
+          state,
+          surahName: meta?.name,
+          resolveWordLabel: resolveArabicWordAt,
+        });
+        if (ingested.length > 0 || state.surahFinished) {
+          if (nabrPauseTimerRef.current !== null) {
+            window.clearTimeout(nabrPauseTimerRef.current);
+          }
+          // Gentle debounce so Gemini Coach speaks right after the learner pauses, not mid-word.
+          const delayMs = state.surahFinished ? 150 : 1800;
+          nabrPauseTimerRef.current = window.setTimeout(() => {
+            nabrPauseTimerRef.current = null;
+            orch.setNaturalPause(true);
+          }, delayMs);
+        }
+      }
+    },
+    [appendMistakeItems, language, resolveArabicWordAt]
+  );
 
   // Scrolls only when the tracked word leaves the comfortable reading area (never per word).
   const ensureAyahInView = useCallback(
@@ -1512,19 +1872,48 @@ export const TadarusView: React.FC = () => {
     [fullscreenPopup]
   );
 
-  // Live Nabr follow: advance the reading window with the recitation and keep the active
-  // ayah on screen. Confirmed words stay highlighted across results and reconnects.
+  // Live Nabr follow: stay strictly locked to the current ayah or advance only sequentially
+  // (never jump across ayahs on identical-sounding words). Auto-load next page in Mushaf mode.
   useEffect(() => {
     if (!nabrState || activeEngine !== 'nabr' || !autoScrollFollow) return;
     const parsed = nabrState.activeKey ? parseNabrWordKey(nabrState.activeKey) : null;
-    if (!parsed || parsed.chapter !== selectedSurah) return;
+    if (!parsed) return;
 
-    if (studioMode !== 'mushaf') {
-      const idx = ayahs.findIndex((a) => a.number === parsed.verse);
-      if (idx >= 0) {
-        const startIdx = Math.max(0, ayahs.findIndex((a) => a.number === selectedAyahNum));
-        const endIdx = studioMode === 'live' ? startIdx + 7 : startIdx + 1;
-        if (idx < startIdx || idx >= endIdx) setSelectedAyahNum(parsed.verse);
+    if (studioMode === 'mushaf') {
+      const onPage = mushafAyahs.some(
+        (a) => a.surahNumber === parsed.chapter && a.number === parsed.verse
+      );
+      if (onPage) {
+        setMushafFocusRef((prev) => {
+          if (!prev) return { surahNumber: parsed.chapter, ayahNumber: parsed.verse };
+          if (prev.surahNumber === parsed.chapter && prev.ayahNumber === parsed.verse) return prev;
+          if (prev.surahNumber === parsed.chapter && parsed.verse === prev.ayahNumber + 1) {
+            return { surahNumber: parsed.chapter, ayahNumber: parsed.verse };
+          }
+          return prev;
+        });
+        const raf = window.requestAnimationFrame(() => ensureAyahInView(parsed.chapter, parsed.verse));
+        return () => window.cancelAnimationFrame(raf);
+      }
+      const lastPageAyah = mushafAyahs[mushafAyahs.length - 1];
+      const movedPastPage =
+        lastPageAyah &&
+        ((parsed.chapter === lastPageAyah.surahNumber && parsed.verse > lastPageAyah.number) ||
+          parsed.chapter === lastPageAyah.surahNumber + 1);
+      if (movedPastPage && mushafPage < 604 && !nabrState.surahFinished) {
+        setMushafPage((p) => Math.min(604, p + 1));
+      }
+      return;
+    }
+
+    if (parsed.chapter !== selectedSurah) return;
+    if (studioMode === 'focus') {
+      if (parsed.verse !== selectedAyahNum) return;
+    } else if (studioMode === 'live') {
+      if (parsed.verse === selectedAyahNum + 1) {
+        setSelectedAyahNum(parsed.verse);
+      } else if (parsed.verse !== selectedAyahNum) {
+        return;
       }
     }
     const raf = window.requestAnimationFrame(() => ensureAyahInView(parsed.chapter, parsed.verse));
@@ -1532,70 +1921,192 @@ export const TadarusView: React.FC = () => {
   }, [
     activeEngine,
     autoScrollFollow,
-    ayahs,
     ensureAyahInView,
+    mushafAyahs,
+    mushafPage,
     nabrState,
     selectedAyahNum,
     selectedSurah,
     studioMode,
   ]);
 
-  // Resume + Khatam prompt for Pro Nabr Live once the surah is actually finished (exit_code 8).
+  // Resume + auto-advance for Pro Nabr Live once the surah finishes (exit_code 8).
   useEffect(() => {
     if (!nabrState || activeEngine !== 'nabr' || !nabrState.surahFinished) return;
     if (nabrState.confirmedKeys.size === 0) return;
     const key = `${nabrState.sessionId}:${nabrState.surahNumber}:${nabrState.startAyah}`;
     if (nabrPromptedKeyRef.current === key) return;
 
+    const clean = nabrState.incorrectKeys.size === 0 && nabrState.skippedKeys.size === 0;
     const timer = window.setTimeout(() => {
       nabrPromptedKeyRef.current = key;
+      if (clean && (studioMode === 'mushaf' || isLiveReciting)) {
+        if (studioMode === 'mushaf' && mushafPage < 604) {
+          setMushafPage((p) => Math.min(604, p + 1));
+          showToast(
+            language === 'en'
+              ? `Surah complete · Loading page ${mushafPage + 1}`
+              : language === 'ar'
+                ? `اكتملت السورة · تحميل صفحة ${mushafPage + 1}`
+                : `Surah selesai · Memuat halaman ${mushafPage + 1}`
+          );
+          return;
+        }
+        if (selectedSurah < 114) {
+          const nextMeta = SURAHS.find((s) => s.number === selectedSurah + 1);
+          setPendingJumpAyah(1);
+          setSelectedSurah((s) => Math.min(114, s + 1));
+          showToast(
+            language === 'en'
+              ? `Surah complete · Loading ${nextMeta?.name ?? `Surah ${selectedSurah + 1}`}`
+              : language === 'ar'
+                ? `اكتملت السورة · تحميل ${nextMeta?.arabicName ?? `سورة ${selectedSurah + 1}`}`
+                : `Surah selesai · Memuat ${nextMeta?.name ?? `Surah ${selectedSurah + 1}`}`
+          );
+          return;
+        }
+      }
       openResumeDialog({
         engineLabel: 'Nabr Live (Pro)',
         badgeText:
           language === 'en' ? 'Surah Complete' : language === 'ar' ? 'اكتملت السورة' : 'Surah Selesai',
-        tone: nabrState.incorrectKeys.size > 0 || nabrState.skippedKeys.size > 0 ? 'perlu_latihan' : 'kuat',
+        tone: clean ? 'kuat' : 'perlu_latihan',
         wordsFollowedOverride: nabrState.confirmedKeys.size,
         summary: `Nabr Live mengonfirmasi ${nabrState.confirmedKeys.size} kata pada bacaanmu${
           nabrState.mistakes.length > 0 ? ` dengan ${nabrState.mistakes.length} catatan koreksi` : ''
         }.`,
-        canLogKhatam: nabrState.incorrectKeys.size === 0 && nabrState.skippedKeys.size === 0,
+        canLogKhatam: clean,
       });
     }, 1400);
     return () => window.clearTimeout(timer);
-  }, [activeEngine, language, nabrState, openResumeDialog]);
+  }, [activeEngine, isLiveReciting, language, mushafPage, nabrState, openResumeDialog, selectedSurah, showToast, studioMode]);
 
-  const clearHighlights = () => {
+  const cancelPendingAutoAdvance = useCallback(() => {
+    if (autoAdvanceTimerRef.current !== null) {
+      window.clearTimeout(autoAdvanceTimerRef.current);
+      autoAdvanceTimerRef.current = null;
+    }
+  }, []);
+
+  const clearHighlights = useCallback(() => {
+    cancelPendingAutoAdvance();
     setEngineResult(null);
     setEngineRef(null);
     setNabrState(null);
     setGeminiFocusMap({});
+    setGeminiFocusRef(null);
     resetAutoFollow();
-  };
+  }, [cancelPendingAutoAdvance, resetAutoFollow]);
+
+  const advanceAfterPass = useCallback(
+    (fromSurah: number, fromAyah: number) => {
+      cancelPendingAutoAdvance();
+      setResumeData(null);
+      clearHighlights();
+      if (studioMode === 'mushaf') {
+        const idx = mushafAyahsRef.current.findIndex(
+          (a) => a.surahNumber === fromSurah && a.number === fromAyah
+        );
+        const nextOnPage = idx >= 0 ? mushafAyahsRef.current[idx + 1] : undefined;
+        if (nextOnPage) {
+          setMushafFocusRef({ surahNumber: nextOnPage.surahNumber, ayahNumber: nextOnPage.number });
+          followAyahRef.current = { surahNumber: nextOnPage.surahNumber, ayahNumber: nextOnPage.number };
+          followWordCursorRef.current = -1;
+          window.requestAnimationFrame(() => ensureAyahInView(nextOnPage.surahNumber, nextOnPage.number));
+          showToast(
+            language === 'en'
+              ? `Passed · Next: ${nextOnPage.surahName}:${nextOnPage.number}`
+              : language === 'ar'
+                ? `أحسنت · التالية: ${nextOnPage.surahName}:${nextOnPage.number}`
+                : `Lulus · Lanjut ke ${nextOnPage.surahName}:${nextOnPage.number}`
+          );
+          return;
+        }
+        if (mushafPageRef.current < 604) {
+          const nextPg = Math.min(604, mushafPageRef.current + 1);
+          setMushafPage(nextPg);
+          showToast(
+            language === 'en'
+              ? `Passed · Loading page ${nextPg}`
+              : language === 'ar'
+                ? `أحسنت · تحميل صفحة ${nextPg}`
+                : `Lulus · Memuat halaman ${nextPg}`
+          );
+        }
+        return;
+      }
+
+      const nextAyahNum = fromAyah + 1;
+      if (ayahsRef.current.some((a) => a.number === nextAyahNum)) {
+        setSelectedAyahNum(nextAyahNum);
+        followAyahRef.current = { surahNumber: fromSurah, ayahNumber: nextAyahNum };
+        followWordCursorRef.current = -1;
+        window.requestAnimationFrame(() => ensureAyahInView(fromSurah, nextAyahNum));
+        showToast(
+          language === 'en'
+            ? `Passed · Moving to ayah ${nextAyahNum}`
+            : language === 'ar'
+              ? `أحسنت · الانتقال إلى الآية ${nextAyahNum}`
+              : `Lulus · Lanjut ke ayat ${nextAyahNum}`
+        );
+      } else if (fromSurah < 114) {
+        const nextMeta = SURAHS.find((s) => s.number === fromSurah + 1);
+        setPendingJumpAyah(1);
+        setSelectedSurah(fromSurah + 1);
+        showToast(
+          language === 'en'
+            ? `Surah complete · Loading ${nextMeta?.name ?? `Surah ${fromSurah + 1}`}`
+            : language === 'ar'
+              ? `اكتملت السورة · تحميل ${nextMeta?.arabicName ?? `سورة ${fromSurah + 1}`}`
+              : `Surah selesai · Memuat ${nextMeta?.name ?? `Surah ${fromSurah + 1}`}`
+        );
+      }
+    },
+    [cancelPendingAutoAdvance, clearHighlights, ensureAyahInView, language, showToast, studioMode]
+  );
+
+  const scheduleAutoAdvanceOnPass = useCallback(
+    (fromSurah: number, fromAyah: number, delayMs = 1400) => {
+      cancelPendingAutoAdvance();
+      autoAdvanceTimerRef.current = window.setTimeout(() => {
+        autoAdvanceTimerRef.current = null;
+        advanceAfterPass(fromSurah, fromAyah);
+      }, delayMs);
+    },
+    [advanceAfterPass, cancelPendingAutoAdvance]
+  );
 
   const handleGeminiFeedback = useCallback(
     (fb: GeminiTahsinFeedback, durationSec: number, mode: 'live_chunk' | 'final_take' = 'final_take') => {
       setLastDurationSec(durationSec);
+      const target =
+        studioMode === 'mushaf' && mushafFocusAyah
+          ? { surahNumber: mushafFocusAyah.surahNumber, ayahNumber: mushafFocusAyah.number }
+          : { surahNumber: selectedSurah, ayahNumber: selectedAyahNum };
       const map: Record<string, string> = {};
       for (const fp of fb.focusPoints) {
         const key = normalizeArabicMatch(fp.word);
         if (key) map[key] = fp.tip;
       }
       setGeminiFocusMap(map);
+      setGeminiFocusRef(Object.keys(map).length > 0 ? target : null);
 
       if (mode === 'live_chunk') return;
 
       if (fb.focusPoints.length > 0) {
         const stamp = new Date().toISOString().slice(0, 10);
+        const targetMeta = SURAHS.find((s) => s.number === target.surahNumber) ?? surahMeta;
         setMistakeLog((prev) => {
           const fresh: PracticeMistakeItem[] = fb.focusPoints.map((fp, i) => ({
             id: `mk_${Date.now()}_${i}`,
-            surahNumber: selectedSurah,
-            surahName: surahMeta.name,
-            ayahNumber: selectedAyahNum,
+            surahNumber: target.surahNumber,
+            surahName: targetMeta.name,
+            ayahNumber: target.ayahNumber,
             word: fp.word,
             aspect: fp.aspect,
             tip: fp.tip,
             createdAt: stamp,
+            source: 'gemini',
           }));
           const merged = [...fresh, ...prev].slice(0, 40);
           saveMistakeLog(merged);
@@ -1604,20 +2115,29 @@ export const TadarusView: React.FC = () => {
       }
 
       void addTahsinLog({
-        surahNumber: selectedSurah,
-        surahName: surahMeta.name,
-        ayahNumber: selectedAyahNum,
+        surahNumber: target.surahNumber,
+        surahName: (SURAHS.find((s) => s.number === target.surahNumber) ?? surahMeta).name,
+        ayahNumber: target.ayahNumber,
         overallScore: accuracyHintToScore(fb.accuracyHint),
         summary: fb.summary || fb.practiceTip || 'Sesi latihan AI Tahsin Coach (Gemini)',
       });
       void addXp(10);
     },
-    [addTahsinLog, addXp, selectedAyahNum, selectedSurah, surahMeta.name]
+    [addTahsinLog, addXp, mushafFocusAyah, selectedAyahNum, selectedSurah, studioMode, surahMeta]
   );
 
   const handleGeminiSessionResume = useCallback(
     (payload: { feedback: GeminiTahsinFeedback; durationSec: number; recordedUrl: string | null }) => {
       const fb = payload.feedback;
+      const passed = fb.accuracyHint === 'kuat' || fb.accuracyHint === 'baik';
+      const target =
+        studioMode === 'mushaf' && mushafFocusAyah
+          ? { surahNumber: mushafFocusAyah.surahNumber, ayahNumber: mushafFocusAyah.number }
+          : { surahNumber: selectedSurah, ayahNumber: selectedAyahNum };
+      if (passed && (studioMode === 'focus' || studioMode === 'mushaf')) {
+        scheduleAutoAdvanceOnPass(target.surahNumber, target.ayahNumber, 1400);
+        return;
+      }
       const badgeText =
         fb.accuracyHint === 'kuat'
           ? language === 'en'
@@ -1646,10 +2166,10 @@ export const TadarusView: React.FC = () => {
         focusPoints: fb.focusPoints,
         practiceTip: fb.practiceTip,
         recordedUrl: payload.recordedUrl,
-        canLogKhatam: fb.accuracyHint === 'kuat' || fb.accuracyHint === 'baik',
+        canLogKhatam: passed,
       });
     },
-    [language, openResumeDialog]
+    [language, mushafFocusAyah, openResumeDialog, scheduleAutoAdvanceOnPass, selectedAyahNum, selectedSurah, studioMode]
   );
 
   const handleConfirmAutoKhatam = async (e: React.FormEvent) => {
@@ -1770,6 +2290,13 @@ export const TadarusView: React.FC = () => {
               playAyahSequence(nextAyah.number, slow, overrideQari);
               return;
             }
+            if (surahRef.current < 114) {
+              const nextSurahNum = surahRef.current + 1;
+              pendingAutoPlaySurahRef.current = { surahNumber: nextSurahNum, slow, qari: overrideQari };
+              setPendingJumpAyah(1);
+              setSelectedSurah(nextSurahNum);
+              return;
+            }
           }
           autoPlayActiveRef.current = false;
           loopIterRef.current = 0;
@@ -1788,31 +2315,72 @@ export const TadarusView: React.FC = () => {
     [c.audioFailed, showToast, stopQariPlayback]
   );
 
+  const playMushafSequence = useCallback(
+    (targetSurah: number, targetAyah: number, slow: boolean, overrideQari?: QariId) => {
+      const list = mushafAyahsRef.current;
+      const target = list.find((a) => a.surahNumber === targetSurah && a.number === targetAyah);
+      if (!target) {
+        stopQariPlayback();
+        return;
+      }
+      setMushafFocusRef({ surahNumber: targetSurah, ayahNumber: targetAyah });
+      followAyahRef.current = { surahNumber: targetSurah, ayahNumber: targetAyah };
+      followWordCursorRef.current = -1;
+      setSlowQari(slow);
+      autoPlayActiveRef.current = true;
+      window.requestAnimationFrame(() => ensureAyahInView(targetSurah, targetAyah));
+      playArabicWithFallback({
+        text: stripLeadingBismillah(target.arabic, targetSurah, targetAyah),
+        surahNumber: targetSurah,
+        ayahNumber: targetAyah,
+        qariId: overrideQari ?? prefsRef.current.qari,
+        slow,
+        audioRef: qariAudioRef,
+        onStart: () => setPlayingQari(true),
+        onEnd: () => {
+          if (!autoPlayActiveRef.current) {
+            setPlayingQari(false);
+            return;
+          }
+          if (prefsRef.current.autoPlayNext) {
+            const idx = mushafAyahsRef.current.findIndex(
+              (a) => a.surahNumber === targetSurah && a.number === targetAyah
+            );
+            const nextOnPage = idx >= 0 ? mushafAyahsRef.current[idx + 1] : undefined;
+            if (nextOnPage) {
+              playMushafSequence(nextOnPage.surahNumber, nextOnPage.number, slow, overrideQari);
+              return;
+            }
+            if (mushafPageRef.current < 604) {
+              const nextPg = Math.min(604, mushafPageRef.current + 1);
+              pendingAutoPlayPageRef.current = { page: nextPg, slow, qari: overrideQari };
+              setMushafPage(nextPg);
+              return;
+            }
+          }
+          autoPlayActiveRef.current = false;
+          setPlayingQari(false);
+        },
+        onError: () => {
+          autoPlayActiveRef.current = false;
+          setPlayingQari(false);
+          showToast(c.audioFailed);
+        },
+      });
+    },
+    [c.audioFailed, ensureAyahInView, showToast, stopQariPlayback]
+  );
+
   const playReferenceAudio = useCallback(
     (slow = false) => {
       if (playingQari && slowQari === slow) {
+        pendingAutoPlaySurahRef.current = null;
+        pendingAutoPlayPageRef.current = null;
         stopQariPlayback();
         return;
       }
       if (studioMode === 'mushaf' && mushafFocusAyah) {
-        const targetSurah = mushafFocusAyah.surahNumber;
-        const targetAyah = mushafFocusAyah.number;
-        setSlowQari(slow);
-        autoPlayActiveRef.current = false;
-        playArabicWithFallback({
-          text: stripLeadingBismillah(mushafFocusAyah.arabic, targetSurah, targetAyah),
-          surahNumber: targetSurah,
-          ayahNumber: targetAyah,
-          qariId: prefsRef.current.qari,
-          slow,
-          audioRef: qariAudioRef,
-          onStart: () => setPlayingQari(true),
-          onEnd: () => setPlayingQari(false),
-          onError: () => {
-            setPlayingQari(false);
-            showToast(c.audioFailed);
-          },
-        });
+        playMushafSequence(mushafFocusAyah.surahNumber, mushafFocusAyah.number, slow);
         return;
       }
       if (!currentAyah) {
@@ -1827,18 +2395,32 @@ export const TadarusView: React.FC = () => {
           : currentAyah.number;
       playAyahSequence(startNum, slow);
     },
-    [c.audioFailed, c.audioOffline, currentAyah, mushafFocusAyah, playAyahSequence, playingQari, showToast, slowQari, stopQariPlayback, studioMode]
+    [c.audioOffline, currentAyah, mushafFocusAyah, playAyahSequence, playMushafSequence, playingQari, showToast, slowQari, stopQariPlayback, studioMode]
   );
+
+  useEffect(() => {
+    playAyahSequenceRef.current = playAyahSequence;
+  }, [playAyahSequence]);
+  useEffect(() => {
+    playMushafSequenceRef.current = playMushafSequence;
+  }, [playMushafSequence]);
+  useEffect(() => {
+    scheduleAutoAdvanceOnPassRef.current = scheduleAutoAdvanceOnPass;
+  }, [scheduleAutoAdvanceOnPass]);
 
   const goToAyahOffset = useCallback(
     (delta: number) => {
       const target = ayahsRef.current.find((a) => a.number === selectedAyahNum + delta);
       if (!target) return;
+      cancelPendingAutoAdvance();
       setSelectedAyahNum(target.number);
+      followAyahRef.current = { surahNumber: surahRef.current, ayahNumber: target.number };
+      followWordCursorRef.current = -1;
       setGeminiFocusMap({});
+      setGeminiFocusRef(null);
       if (playingQari) playAyahSequence(target.number, slowQari);
     },
-    [playAyahSequence, playingQari, selectedAyahNum, slowQari]
+    [cancelPendingAutoAdvance, playAyahSequence, playingQari, selectedAyahNum, slowQari]
   );
 
   const recordReadingVisit = useCallback(
@@ -1988,8 +2570,55 @@ export const TadarusView: React.FC = () => {
         mode: targetMode,
       });
     },
-    [recordReadingVisit, selectStudioMode, selectedSurah, studioMode]
+    [clearHighlights, recordReadingVisit, selectStudioMode, selectedSurah, studioMode]
   );
+
+  const startQariLoopDrill = useCallback(
+    (surahNum: number, ayahNum: number, loops: number = 3) => {
+      const normalizedLoops: 1 | 3 | 5 | 10 = loops >= 10 ? 10 : loops >= 5 ? 5 : loops >= 3 ? 3 : 1;
+      const meta = SURAHS.find((s) => s.number === surahNum);
+      setRepeatCount(normalizedLoops);
+      setLoopStart(ayahNum);
+      setLoopEnd(ayahNum);
+      setLoopIter(0);
+      repeatCountRef.current = normalizedLoops;
+      loopStartRef.current = ayahNum;
+      loopEndRef.current = ayahNum;
+      loopIterRef.current = 0;
+      logDrillToHistory(surahNum, ayahNum, normalizedLoops);
+      showToast(
+        language === 'en'
+          ? `Looping Qari ${normalizedLoops}× · ${meta?.name ?? `Surah ${surahNum}`}:${ayahNum}`
+          : language === 'ar'
+            ? `تكرار القارئ ${normalizedLoops}× · ${meta?.name ?? `سورة ${surahNum}`}:${ayahNum}`
+            : `Ulang Qari ${normalizedLoops}× · ${meta?.name ?? `Surah ${surahNum}`}:${ayahNum}`
+      );
+
+      if (surahNum === surahRef.current && ayahsRef.current.some((a) => a.number === ayahNum)) {
+        pendingLoopRef.current = null;
+        setSelectedAyahNum(ayahNum);
+        playAyahSequence(ayahNum, false);
+        return;
+      }
+      pendingLoopRef.current = { surahNumber: surahNum, ayahNumber: ayahNum, loops: normalizedLoops };
+      jumpToSurahAyah(surahNum, ayahNum);
+    },
+    [jumpToSurahAyah, language, logDrillToHistory, playAyahSequence, showToast]
+  );
+
+  useEffect(() => {
+    const pending = pendingLoopRef.current;
+    if (!pending) return;
+    if (selectedSurah !== pending.surahNumber) return;
+    if (!ayahs.some((a) => a.number === pending.ayahNumber)) return;
+    pendingLoopRef.current = null;
+    repeatCountRef.current = pending.loops;
+    loopStartRef.current = pending.ayahNumber;
+    loopEndRef.current = pending.ayahNumber;
+    loopIterRef.current = 0;
+    setSelectedAyahNum(pending.ayahNumber);
+    playAyahSequence(pending.ayahNumber, false);
+  }, [ayahs, playAyahSequence, selectedSurah]);
 
   const handleStartContinue = () => {
     setHasChosenStart(true);
@@ -2753,7 +3382,10 @@ export const TadarusView: React.FC = () => {
                                   });
                                   const normWord = normalizeArabicMatch(cleanWord);
                                   const geminiTip =
-                                    activeEngine === 'gemini' && normWord
+                                    activeEngine === 'gemini' &&
+                                    normWord &&
+                                    geminiFocusRef?.surahNumber === a.surahNumber &&
+                                    geminiFocusRef?.ayahNumber === a.number
                                       ? geminiFocusMap[normWord]
                                       : undefined;
                                   const isActiveFollow = activeFollowKey === wordKey;
@@ -2786,6 +3418,11 @@ export const TadarusView: React.FC = () => {
                                             surahNumber: a.surahNumber,
                                             ayahNumber: a.number,
                                           });
+                                          followAyahRef.current = {
+                                            surahNumber: a.surahNumber,
+                                            ayahNumber: a.number,
+                                          };
+                                          followWordCursorRef.current = -1;
                                           speakWord(cleanWord);
                                         }}
                                         className="inline p-0 m-0 bg-transparent border-0 align-baseline cursor-pointer"
@@ -2810,12 +3447,17 @@ export const TadarusView: React.FC = () => {
                                 })}
                                 <button
                                   type="button"
-                                  onClick={() =>
+                                  onClick={() => {
                                     setMushafFocusRef({
                                       surahNumber: a.surahNumber,
                                       ayahNumber: a.number,
-                                    })
-                                  }
+                                    });
+                                    followAyahRef.current = {
+                                      surahNumber: a.surahNumber,
+                                      ayahNumber: a.number,
+                                    };
+                                    followWordCursorRef.current = -1;
+                                  }}
                                   title={`${a.surahName}:${a.number}`}
                                   aria-label={`${a.surahName} ${c.ayahSingle(a.number)}`}
                                   className={`inline font-arabic text-xl sm:text-2xl mx-1 select-none rounded-full px-1 transition-colors ${
@@ -3096,7 +3738,12 @@ export const TadarusView: React.FC = () => {
                       });
                       const normWord = normalizeArabicMatch(cleanWord);
                       const geminiTip =
-                        activeEngine === 'gemini' && normWord ? geminiFocusMap[normWord] : undefined;
+                        activeEngine === 'gemini' &&
+                        normWord &&
+                        geminiFocusRef?.surahNumber === selectedSurah &&
+                        geminiFocusRef?.ayahNumber === ayah.number
+                          ? geminiFocusMap[normWord]
+                          : undefined;
                       const isActiveFollow = activeFollowKey === wordKey;
                       const isFollowed = followedKeys.has(wordKey);
 
@@ -3241,23 +3888,41 @@ export const TadarusView: React.FC = () => {
                   <p className={`leading-relaxed ${mutedTextClass}`}>{c.practiceLogEmpty}</p>
                 ) : (
                   <div className={`divide-y ${dividerClass} max-h-48 overflow-y-auto`}>
-                    {mistakeLog.slice(0, 6).map((mk) => (
-                      <button
-                        key={mk.id}
-                        type="button"
-                        onClick={() => jumpToSurahAyah(mk.surahNumber, mk.ayahNumber)}
-                        className="w-full py-2 text-start flex items-center justify-between gap-2 hover:opacity-80"
-                      >
-                        <div className="min-w-0">
-                          <p className="font-semibold truncate">
-                            {mk.surahName}:{mk.ayahNumber}
+                    {mistakeLog.slice(0, 8).map((mk) => (
+                      <div key={mk.id} className="w-full py-2 flex items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() => jumpToSurahAyah(mk.surahNumber, mk.ayahNumber)}
+                          className="min-w-0 flex-1 text-start hover:opacity-80"
+                        >
+                          <p className="font-semibold truncate flex items-center gap-1.5">
+                            <span>{mk.surahName}:{mk.ayahNumber}</span>
+                            {mk.source && (
+                              <span className={`text-[10px] font-normal ${mutedTextClass}`}>
+                                · {mk.source === 'quranlab' ? 'TajweedFormer' : mk.source === 'nabr' ? 'Nabr' : mk.source === 'drill' ? 'Drill' : 'Coach'}
+                              </span>
+                            )}
                           </p>
                           <p className={`text-[11px] line-clamp-1 ${mutedTextClass}`}>{mk.tip}</p>
+                        </button>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span dir="rtl" className="font-arabic text-lg text-[#0F5132] dark:text-[#8AD1A8]">
+                            {mk.word}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              startQariLoopDrill(mk.surahNumber, mk.ayahNumber, 3);
+                            }}
+                            title={language === 'en' ? 'Loop Qari 3×' : language === 'ar' ? 'تكرار القارئ 3×' : 'Ulang Qari 3×'}
+                            className="inline-flex items-center gap-1 rounded-lg border border-[#DCE3DD] dark:border-[#24302A] px-2 py-1 text-[10px] font-semibold text-[#0F5132] dark:text-[#8AD1A8] hover:bg-[#E8F1EC] dark:hover:bg-[#173024] transition-colors"
+                          >
+                            <Repeat className="w-3 h-3" />
+                            <span>3×</span>
+                          </button>
                         </div>
-                        <span dir="rtl" className="font-arabic text-lg text-[#0F5132] dark:text-[#8AD1A8] shrink-0">
-                          {mk.word}
-                        </span>
-                      </button>
+                      </div>
                     ))}
                   </div>
                 )}
@@ -3532,9 +4197,8 @@ export const TadarusView: React.FC = () => {
           />
         ) : (
           <>
-            {/* Engine sheet. For Nabr Live the panel stays mounted while hidden so the
-                microphone session and live word tracking keep running while the reader
-                follows the mushaf. */}
+            {/* Engine panels stay mounted while hidden so live mic sessions, highlights,
+                and auto-follow run directly on the Mushaf without opening a popup sheet. */}
             {activeEngine === 'nabr' ? (
               <div
                 className={`fixed left-1/2 -translate-x-1/2 w-[min(94vw,40rem)] max-h-[62vh] overflow-y-auto rounded-3xl border border-[#DCE3DD] dark:border-[#24302A] bg-white/97 dark:bg-[#131A17]/97 backdrop-blur-md shadow-2xl ${
@@ -3548,10 +4212,7 @@ export const TadarusView: React.FC = () => {
                   </span>
                   <button
                     type="button"
-                    onClick={() => {
-                      setClassicSheetOpen(false);
-                      setFullscreenPopup(null);
-                    }}
+                    onClick={() => setClassicSheetOpen(false)}
                     className="text-[11px] font-semibold px-2 py-1 rounded-lg hover:bg-black/5 dark:hover:bg-white/5"
                   >
                     {c.hide}
@@ -3559,18 +4220,65 @@ export const TadarusView: React.FC = () => {
                 </div>
                 <div className="p-4">
                   <NabrTahsinPanel
+                    ref={nabrPanelRef}
                     surahNumber={activeDockSurahNum}
                     ayahNumber={activeDockAyahNum}
                     contextLabel="Tadarus"
                     onWordStatuses={handleNabrStatuses}
+                    onStatusChange={(st, err) => {
+                      setNabrLiveStatus(st);
+                      setIsLiveReciting(st !== 'idle');
+                      if (st === 'listening') {
+                        nabrOrchestratorRef.current?.setReciting(true);
+                      }
+                      if (err && err !== lastEngineErrorRef.current && !classicSheetOpen) {
+                        lastEngineErrorRef.current = err;
+                        showToast(err);
+                      } else if (!err) {
+                        lastEngineErrorRef.current = null;
+                      }
+                    }}
                   />
+                  {/* Pro AI Coach · Gemini Q&A synced to Nabr's confirmed findings */}
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const q = nabrQuestionDraft.trim();
+                      if (!q || !nabrOrchestratorRef.current) return;
+                      setNabrQuestionDraft('');
+                      void nabrOrchestratorRef.current.askLearnerQuestion(q);
+                    }}
+                    className="mt-3 pt-3 border-t border-[#E6ECE7] dark:border-[#212C27] flex items-center gap-2"
+                  >
+                    <input
+                      type="text"
+                      value={nabrQuestionDraft}
+                      onChange={(e) => setNabrQuestionDraft(e.target.value)}
+                      placeholder={
+                        language === 'en'
+                          ? 'Ask AI Coach · Gemini about Nabr feedback…'
+                          : language === 'ar'
+                            ? 'اسأل المعلّم الذكي عن ملاحظة Nabr…'
+                            : 'Tanya AI Coach · Gemini tentang catatan Nabr…'
+                      }
+                      className="flex-1 min-w-0 rounded-xl border border-[#DCE3DD] dark:border-[#24302A] bg-[#F8FAF8] dark:bg-[#0D1210] px-3 py-2 text-xs text-[#17211C] dark:text-[#EEF2EE] focus:outline-none focus:ring-2 focus:ring-[#0F5132]/30"
+                    />
+                    <button
+                      type="submit"
+                      disabled={!nabrQuestionDraft.trim() || Boolean(nabrTutorSnap?.tutorInFlight)}
+                      className="inline-flex items-center gap-1 rounded-xl bg-[#0F5132] px-3 py-2 text-xs font-semibold text-white hover:bg-[#0B3E26] disabled:opacity-50"
+                    >
+                      <Send className="w-3.5 h-3.5" />
+                      <span>{language === 'en' ? 'Ask' : language === 'ar' ? 'إرسال' : 'Tanya'}</span>
+                    </button>
+                  </form>
                 </div>
               </div>
-            ) : classicSheetOpen ? (
+            ) : (
               <div
                 className={`fixed left-1/2 -translate-x-1/2 w-[min(94vw,40rem)] max-h-[62vh] overflow-y-auto rounded-3xl border border-[#DCE3DD] dark:border-[#24302A] bg-white/97 dark:bg-[#131A17]/97 backdrop-blur-md shadow-2xl ${
-                  fullscreenPopup ? 'bottom-24 z-[58]' : 'bottom-40 lg:bottom-24 z-40'
-                }`}
+                  classicSheetOpen ? '' : 'hidden'
+                } ${fullscreenPopup ? 'bottom-24 z-[58]' : 'bottom-40 lg:bottom-24 z-40'}`}
               >
                 <div className="px-5 py-3 border-b border-[#E6ECE7] dark:border-[#212C27] flex items-center justify-between sticky top-0 bg-white/95 dark:bg-[#131A17]/95 backdrop-blur-sm">
                   <span className="text-xs font-semibold flex items-center gap-1.5">
@@ -3579,10 +4287,7 @@ export const TadarusView: React.FC = () => {
                   </span>
                   <button
                     type="button"
-                    onClick={() => {
-                      setClassicSheetOpen(false);
-                      setFullscreenPopup(null);
-                    }}
+                    onClick={() => setClassicSheetOpen(false)}
                     className="text-[11px] font-semibold px-2 py-1 rounded-lg hover:bg-black/5 dark:hover:bg-white/5"
                   >
                     {c.hide}
@@ -3590,78 +4295,281 @@ export const TadarusView: React.FC = () => {
                 </div>
                 <div className="p-4">
                   <TajweedFormerPanel
+                    ref={tajweedPanelRef}
                     surahNumber={activeDockSurahNum}
                     ayahNumber={activeDockAyahNum}
                     contextLabel="Tadarus"
                     onEngineResult={handleEngineResult}
+                    onLiveFollow={(text) => handleLiveFollow(text, 'speech')}
+                    onLivePreview={(p) => setTajweedLivePreview(p.settled || p.tentative ? p : null)}
+                    onListeningChange={(listening) => {
+                      setIsLiveReciting(listening);
+                      if (listening) {
+                        clearHighlights();
+                        setTajweedTutorDismissedId(null);
+                        setTajweedLivePreview(null);
+                      } else {
+                        setTajweedLivePreview(null);
+                      }
+                    }}
+                    onOrchestratorSnapshot={(snap) => setTajweedTutorSnap(snap)}
+                    onStatusChange={(st, err) => {
+                      setTajweedLiveStatus(st);
+                      if (err && err !== lastEngineErrorRef.current && !classicSheetOpen) {
+                        lastEngineErrorRef.current = err;
+                        showToast(err);
+                      } else if (!err) {
+                        lastEngineErrorRef.current = null;
+                      }
+                    }}
+                    onStartQariFallback={(s, a, loops = 3) => startQariLoopDrill(s, a, loops)}
+                    onDrillLogged={({ surahNumber: s, ayahNumber: a, loops }) => logDrillToHistory(s, a, loops)}
                   />
                 </div>
               </div>
-            ) : null}
+            )}
 
-            {/* Floating Bottom Mic Bar for Nabr Live (Pro) / TajweedFormer */}
-            <div
-              className={`fixed left-1/2 -translate-x-1/2 flex items-center gap-2 sm:gap-3 rounded-full border border-[#DCE3DD] dark:border-[#24302A] bg-white/95 dark:bg-[#131A17]/95 backdrop-blur-md shadow-xl ps-3 pe-2.5 py-2 max-w-[95vw] ${
-                fullscreenPopup ? 'bottom-5 z-[56]' : 'bottom-20 lg:bottom-6 z-30'
-              }`}
-            >
-              <button
-                type="button"
-                onClick={() => playReferenceAudio(false)}
-                aria-label="Qari 1x"
-                className={`w-9 h-9 rounded-full border flex items-center justify-center shrink-0 ${
-                  playingQari && !slowQari
-                    ? 'border-[#0F5132] bg-[#E8F1EC] dark:bg-[#173024] text-[#0F5132] dark:text-[#8AD1A8]'
-                    : 'border-[#DCE3DD] dark:border-[#24302A] text-[#4F5E56] dark:text-[#9FB0A7]'
-                }`}
-              >
-                {playingQari && !slowQari ? (
-                  <Pause className="w-3.5 h-3.5" />
-                ) : (
-                  <Volume2 className="w-3.5 h-3.5" />
-                )}
-              </button>
-              <button
-                type="button"
-                onClick={() => playReferenceAudio(true)}
-                className={`hidden sm:inline-flex px-2 h-9 rounded-full border items-center justify-center text-[11px] font-mono font-semibold shrink-0 ${
-                  playingQari && slowQari
-                    ? 'border-[#0F5132] bg-[#0F5132] text-white'
-                    : 'border-[#DCE3DD] dark:border-[#24302A] text-[#4F5E56] dark:text-[#9FB0A7]'
-                }`}
-              >
-                0.75×
-              </button>
+            {/* Compact non-judging live RTL transcript ribbon while TajweedFormer is listening */}
+            {!classicSheetOpen &&
+              activeEngine === 'quranlab' &&
+              tajweedLiveStatus === 'listening' &&
+              tajweedLivePreview &&
+              (tajweedLivePreview.settled || tajweedLivePreview.tentative) && (
+                <div
+                  className={`fixed left-1/2 -translate-x-1/2 w-[min(92vw,32rem)] rounded-2xl border border-sky-200/80 dark:border-sky-800/60 bg-white/95 dark:bg-[#131A17]/95 backdrop-blur-md shadow-lg px-3.5 py-2 flex items-center gap-2.5 ${
+                    fullscreenPopup ? 'bottom-22 z-[54]' : 'bottom-38 lg:bottom-24 z-[29]'
+                  }`}
+                >
+                  <span className="inline-flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-sky-700 dark:text-sky-300 shrink-0">
+                    <span className="w-1.5 h-1.5 rounded-full bg-sky-500 animate-pulse" />
+                    <span>{language === 'en' ? 'Live' : language === 'ar' ? 'مباشر' : 'Live'}</span>
+                  </span>
+                  <p
+                    dir="rtl"
+                    className="font-arabic text-base leading-relaxed truncate flex-1 text-end text-[#17211C] dark:text-[#EEF2EE]"
+                  >
+                    <span>{tajweedLivePreview.settled}</span>
+                    {tajweedLivePreview.tentative && (
+                      <span className="opacity-55">
+                        {tajweedLivePreview.settled ? ' ' : ''}
+                        {tajweedLivePreview.tentative}
+                      </span>
+                    )}
+                  </p>
+                </div>
+              )}
 
-              <div className="leading-tight px-1 min-w-0">
-                <p className="text-[11px] font-semibold flex items-center gap-1 truncate">
-                  {activeEngine === 'nabr' && <Crown className="w-3 h-3 text-amber-500 shrink-0" />}
-                  <span>{activeEngineLabel}</span>
-                </p>
-                <p className={`text-[10px] truncate ${mutedTextClass}`}>
-                  {isMushafMode
+            {/* Compact non-blocking AI Coach · Gemini card synced to Nabr Live or TajweedFormer */}
+            {!classicSheetOpen && (() => {
+              const isNabr = activeEngine === 'nabr';
+              const snap = isNabr ? nabrTutorSnap : tajweedTutorSnap;
+              const dismissedId = isNabr ? nabrTutorDismissedId : tajweedTutorDismissedId;
+              const showCard =
+                Boolean(snap?.tutorInFlight) ||
+                Boolean(snap?.activeTutorResponse && snap.activeTutorResponse.eventId !== dismissedId);
+              if (!showCard) return null;
+              const engineTitle = isNabr ? 'Nabr' : 'TajweedFormer';
+              return (
+                <div
+                  className={`fixed left-1/2 -translate-x-1/2 w-[min(92vw,32rem)] rounded-2xl border border-[#DCE3DD] dark:border-[#24302A] bg-white/95 dark:bg-[#131A17]/95 backdrop-blur-md shadow-xl px-3.5 py-2.5 text-xs ${
+                    fullscreenPopup ? 'bottom-22 z-[55]' : 'bottom-38 lg:bottom-24 z-30'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <span className="inline-flex items-center gap-1.5 font-semibold text-[#0F5132] dark:text-[#8AD1A8] truncate">
+                      <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                      <span>{engineTitle} → AI Coach · Gemini</span>
+                      {snap?.activeTutorResponse?.isFallback && (
+                        <span className="text-[10px] font-normal text-amber-700 dark:text-amber-300">
+                          · {language === 'en' ? 'Text' : 'Teks'}
+                        </span>
+                      )}
+                    </span>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setNabrTutorVoice((v) => {
+                            const next = !v;
+                            tajweedPanelRef.current?.setVoiceEnabled(next);
+                            return next;
+                          });
+                        }}
+                        aria-label={nabrTutorVoice ? 'Mute tutor voice' : 'Unmute tutor voice'}
+                        className="p-1 rounded-lg hover:bg-black/5 dark:hover:bg-white/5 text-[#4F5E56] dark:text-[#9FB0A7]"
+                      >
+                        {nabrTutorVoice ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => startQariLoopDrill(activeDockSurahNum, activeDockAyahNum, 3)}
+                        title={language === 'en' ? 'Loop Qari 3×' : language === 'ar' ? 'تكرار القارئ 3×' : 'Ulang Qari 3×'}
+                        className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-lg bg-[#E8F1EC] dark:bg-[#173024] text-[10px] font-semibold text-[#0F5132] dark:text-[#8AD1A8]"
+                      >
+                        <Repeat className="w-3 h-3" />
+                        <span>3×</span>
+                      </button>
+                      {snap?.activeTutorResponse && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const id = snap.activeTutorResponse!.eventId;
+                            if (isNabr) setNabrTutorDismissedId(id);
+                            else setTajweedTutorDismissedId(id);
+                          }}
+                          aria-label={c.close}
+                          className="p-1 rounded-lg hover:bg-black/5 dark:hover:bg-white/5 text-[#4F5E56] dark:text-[#9FB0A7]"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  {snap?.tutorInFlight && !snap.activeTutorResponse ? (
+                    <p className={`inline-flex items-center gap-1.5 ${mutedTextClass}`}>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>
+                        {language === 'en'
+                          ? `Syncing AI Coach · Gemini with ${engineTitle}…`
+                          : language === 'ar'
+                            ? `جارٍ مزامنة المعلّم الذكي مع ${engineTitle}…`
+                            : `Menyelaraskan AI Coach · Gemini dengan ${engineTitle}…`}
+                      </span>
+                    </p>
+                  ) : (
+                    snap?.activeTutorResponse && (
+                      <div className="space-y-0.5 leading-relaxed">
+                        <p className="text-[#17211C] dark:text-[#EEF2EE]">
+                          {snap.activeTutorResponse.text}
+                        </p>
+                        {snap.activeTutorResponse.repeatPrompt && (
+                          <p className="text-[11px] font-medium text-[#0F5132] dark:text-[#8AD1A8]">
+                            {snap.activeTutorResponse.repeatPrompt}
+                          </p>
+                        )}
+                      </div>
+                    )
+                  )}
+                </div>
+              );
+            })()}
+
+            {/* Floating Bottom Mic Bar for Nabr Live (Pro) / TajweedFormer (Direct Start/Stop, No Popup) */}
+            {(() => {
+              const engineStatus = activeEngine === 'nabr' ? nabrLiveStatus : tajweedLiveStatus;
+              const isListening = engineStatus === 'listening';
+              const isBusy =
+                engineStatus === 'connecting' ||
+                engineStatus === 'reconnecting' ||
+                engineStatus === 'loading' ||
+                engineStatus === 'finishing';
+              const statusSubtitle = isListening
+                ? language === 'en'
+                  ? 'Listening live…'
+                  : language === 'ar'
+                    ? 'يستمع الآن…'
+                    : 'Mendengarkan…'
+                : isBusy
+                  ? language === 'en'
+                    ? 'Preparing…'
+                    : language === 'ar'
+                      ? 'جارٍ التحضير…'
+                      : 'Menghubungkan…'
+                  : isMushafMode
                     ? `${c.pageLabel} ${mushafPage} · ${activeDockSurahName}:${activeDockAyahNum}`
-                    : `${activeDockSurahName}:${activeDockAyahNum}`}
-                </p>
-              </div>
+                    : `${activeDockSurahName}:${activeDockAyahNum}`;
+              return (
+                <div
+                  className={`fixed left-1/2 -translate-x-1/2 flex items-center gap-2 sm:gap-3 rounded-full border border-[#DCE3DD] dark:border-[#24302A] bg-white/95 dark:bg-[#131A17]/95 backdrop-blur-md shadow-xl ps-3 pe-2.5 py-2 max-w-[95vw] ${
+                    fullscreenPopup ? 'bottom-5 z-[56]' : 'bottom-20 lg:bottom-6 z-30'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => playReferenceAudio(false)}
+                    aria-label="Qari 1x"
+                    className={`w-9 h-9 rounded-full border flex items-center justify-center shrink-0 ${
+                      playingQari && !slowQari
+                        ? 'border-[#0F5132] bg-[#E8F1EC] dark:bg-[#173024] text-[#0F5132] dark:text-[#8AD1A8]'
+                        : 'border-[#DCE3DD] dark:border-[#24302A] text-[#4F5E56] dark:text-[#9FB0A7]'
+                    }`}
+                  >
+                    {playingQari && !slowQari ? (
+                      <Pause className="w-3.5 h-3.5" />
+                    ) : (
+                      <Volume2 className="w-3.5 h-3.5" />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => playReferenceAudio(true)}
+                    className={`hidden sm:inline-flex px-2 h-9 rounded-full border items-center justify-center text-[11px] font-mono font-semibold shrink-0 ${
+                      playingQari && slowQari
+                        ? 'border-[#0F5132] bg-[#0F5132] text-white'
+                        : 'border-[#DCE3DD] dark:border-[#24302A] text-[#4F5E56] dark:text-[#9FB0A7]'
+                    }`}
+                  >
+                    0.75×
+                  </button>
 
-              <button
-                type="button"
-                onClick={() => {
-                  const willOpen = !classicSheetOpen;
-                  setClassicSheetOpen(willOpen);
-                  if (willOpen && !fullscreenPopup) {
-                    openFullscreenView();
-                  } else if (!willOpen) {
-                    setFullscreenPopup(null);
-                  }
-                }}
-                aria-label={c.openEnginePanel}
-                className="w-12 h-12 rounded-full bg-[#0F5132] hover:bg-[#0B3E26] text-white flex items-center justify-center shrink-0 shadow-md ring-4 ring-[#0F5132]/15 dark:ring-[#7BC49A]/20 active:scale-95 transition-all"
-              >
-                <Mic className="w-5 h-5" />
-              </button>
-            </div>
+                  <div className="leading-tight px-1 min-w-0">
+                    <p className="text-[11px] font-semibold flex items-center gap-1 truncate">
+                      {activeEngine === 'nabr' && <Crown className="w-3 h-3 text-amber-500 shrink-0" />}
+                      <span>{activeEngineLabel}</span>
+                    </p>
+                    <p
+                      className={`text-[10px] truncate ${
+                        isListening
+                          ? 'text-emerald-600 dark:text-emerald-400 font-medium'
+                          : mutedTextClass
+                      }`}
+                    >
+                      {statusSubtitle}
+                    </p>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setClassicSheetOpen((v) => !v)}
+                    aria-label={c.openEnginePanel}
+                    title={c.openEnginePanel}
+                    className={`w-9 h-9 rounded-full border flex items-center justify-center shrink-0 transition-colors ${
+                      classicSheetOpen
+                        ? 'border-[#0F5132] bg-[#E8F1EC] dark:bg-[#173024] text-[#0F5132] dark:text-[#8AD1A8]'
+                        : 'border-[#DCE3DD] dark:border-[#24302A] text-[#4F5E56] dark:text-[#9FB0A7] hover:bg-black/5 dark:hover:bg-white/5'
+                    }`}
+                  >
+                    <SlidersHorizontal className="w-3.5 h-3.5" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setClassicSheetOpen(false);
+                      if (activeEngine === 'nabr') {
+                        nabrPanelRef.current?.toggle();
+                      } else {
+                        tajweedPanelRef.current?.toggle();
+                      }
+                    }}
+                    aria-label={isListening || isBusy ? c.hide : activeEngineLabel}
+                    className={`w-12 h-12 rounded-full text-white flex items-center justify-center shrink-0 shadow-md active:scale-95 transition-all ${
+                      isListening || isBusy
+                        ? 'bg-rose-600 hover:bg-rose-700 ring-4 ring-rose-500/25'
+                        : 'bg-[#0F5132] hover:bg-[#0B3E26] ring-4 ring-[#0F5132]/15 dark:ring-[#7BC49A]/20'
+                    }`}
+                  >
+                    {isBusy ? (
+                      <Loader2 className="w-5 h-5 animate-spin" />
+                    ) : isListening ? (
+                      <Square className="w-4 h-4 fill-current" />
+                    ) : (
+                      <Mic className="w-5 h-5" />
+                    )}
+                  </button>
+                </div>
+              );
+            })()}
           </>
         )
       )}
@@ -4435,14 +5343,24 @@ export const TadarusView: React.FC = () => {
                   <audio controls src={resumeData.recordedUrl} className="w-full h-9" />
                 </div>
               )}
-              <button
-                type="button"
-                onClick={() => playReferenceAudio(false)}
-                className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0F5132] dark:text-[#8AD1A8] hover:underline"
-              >
-                <Volume2 className="w-3.5 h-3.5" />
-                <span>{language === 'en' ? 'Compare with Qari audio' : language === 'ar' ? 'مقارنة بصوت القارئ' : 'Bandingkan dengan suara Qari'}</span>
-              </button>
+              <div className="flex flex-wrap items-center gap-4">
+                <button
+                  type="button"
+                  onClick={() => playReferenceAudio(false)}
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0F5132] dark:text-[#8AD1A8] hover:underline"
+                >
+                  <Volume2 className="w-3.5 h-3.5" />
+                  <span>{language === 'en' ? 'Compare with Qari audio' : language === 'ar' ? 'مقارنة بصوت القارئ' : 'Bandingkan dengan suara Qari'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => startQariLoopDrill(resumeData.surahNumber, resumeData.fromAyah, 3)}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#E8F1EC] dark:bg-[#173024] px-2.5 py-1 text-xs font-semibold text-[#0F5132] dark:text-[#8AD1A8] hover:opacity-90"
+                >
+                  <Repeat className="w-3.5 h-3.5" />
+                  <span>{language === 'en' ? 'Loop Qari 3×' : language === 'ar' ? 'تكرار القارئ 3×' : 'Ulang Qari 3×'}</span>
+                </button>
+              </div>
             </div>
 
             {/* Integrated Auto Setor Khatam Form (when passing!) */}
@@ -4716,7 +5634,12 @@ export const TadarusView: React.FC = () => {
                                 });
                                 const normWord = normalizeArabicMatch(cleanWord);
                                 const geminiTip =
-                                  activeEngine === 'gemini' && normWord ? geminiFocusMap[normWord] : undefined;
+                                  activeEngine === 'gemini' &&
+                                  normWord &&
+                                  geminiFocusRef?.surahNumber === a.surahNumber &&
+                                  geminiFocusRef?.ayahNumber === a.number
+                                    ? geminiFocusMap[normWord]
+                                    : undefined;
                                 let eff: MushafWordHighlight = hl.status;
                                 if (geminiTip && hl.status === 'none') eff = 'review';
                                 else if (hl.status === 'none' && activeFollowKey === wordKey) eff = 'pending';
@@ -4733,6 +5656,8 @@ export const TadarusView: React.FC = () => {
                                       type="button"
                                       onClick={() => {
                                         setMushafFocusRef({ surahNumber: a.surahNumber, ayahNumber: a.number });
+                                        followAyahRef.current = { surahNumber: a.surahNumber, ayahNumber: a.number };
+                                        followWordCursorRef.current = -1;
                                         speakWord(cleanWord);
                                       }}
                                       className="inline p-0 m-0 bg-transparent border-0 align-baseline cursor-pointer"
@@ -4853,7 +5778,12 @@ export const TadarusView: React.FC = () => {
                         });
                         const normWord = normalizeArabicMatch(cleanWord);
                         const geminiTip =
-                          activeEngine === 'gemini' && normWord ? geminiFocusMap[normWord] : undefined;
+                          activeEngine === 'gemini' &&
+                          normWord &&
+                          geminiFocusRef?.surahNumber === targetSurahNum &&
+                          geminiFocusRef?.ayahNumber === targetAyahNum
+                            ? geminiFocusMap[normWord]
+                            : undefined;
                         let eff: MushafWordHighlight = hl.status;
                         if (geminiTip && hl.status === 'none') eff = 'review';
                         else if (hl.status === 'none' && activeFollowKey === wordKey) eff = 'pending';
