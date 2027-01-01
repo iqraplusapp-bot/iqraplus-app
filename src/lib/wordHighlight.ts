@@ -134,8 +134,8 @@ export function getWordHighlightStatus(opts: {
     if (tilawaState.confirmedKeys.has(key)) {
       return { status: 'confirmed', active };
     }
-    if (active) {
-      return { status: 'pending', active: true };
+    if (tilawaState.pendingKeys.has(key) || active) {
+      return { status: 'pending', active };
     }
   }
 

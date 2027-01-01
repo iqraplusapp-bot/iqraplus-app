@@ -947,6 +947,9 @@ export const TadarusView: React.FC = () => {
   const playMushafSequenceRef = useRef<((surahNum: number, ayahNum: number, slow: boolean, overrideQari?: QariId) => void) | null>(null);
   const scheduleAutoAdvanceOnPassRef = useRef<((fromSurah: number, fromAyah: number, delayMs?: number) => void) | null>(null);
   const nabrActiveRef = useRef(false);
+  const tilawaActiveRef = useRef(false);
+  const tilawaPrevStatusRef = useRef<'idle' | 'loading' | 'listening' | 'finishing'>('idle');
+  const tajweedPrevListeningRef = useRef(false);
   const activeEngineRef = useRef(activeEngine);
 
   const [lastDurationSec, setLastDurationSec] = useState(0);
@@ -1023,6 +1026,9 @@ export const TadarusView: React.FC = () => {
   useEffect(() => {
     nabrActiveRef.current = Boolean(nabrState && !nabrState.surahFinished);
   }, [nabrState]);
+  useEffect(() => {
+    tilawaActiveRef.current = tilawaLiveStatus === 'listening' || tilawaLiveStatus === 'loading';
+  }, [tilawaLiveStatus]);
 
   // Pro Mode: initialize the unified AI Coach · Gemini orchestrator that consumes
   // authoritative Nabr Live backend assessments (never re-judging audio).
@@ -1307,11 +1313,13 @@ export const TadarusView: React.FC = () => {
         }
         setEngineResult(null);
         setEngineRef(null);
-        // Preserve active Nabr highlights only when flowing continuously across pages.
+        // Preserve active Nabr / Tilawa highlights when flowing continuously across Mushaf pages.
         if (!(activeEngineRef.current === 'nabr' && nabrActiveRef.current)) {
           setNabrState(null);
         }
-        setTilawaState(null);
+        if (!(activeEngineRef.current === 'tilawa' && tilawaActiveRef.current)) {
+          setTilawaState(null);
+        }
         setGeminiFocusMap({});
         setGeminiFocusRef(null);
         followWordCursorRef.current = -1;
@@ -2025,7 +2033,8 @@ export const TadarusView: React.FC = () => {
     studioMode,
   ]);
 
-  // Live Tilawa follow: stay strictly locked to the current ayah or advance only sequentially.
+  // Live Tilawa follow: stay locked to the current ayah, advance sequentially across ayahs/surahs,
+  // and auto-load the next Mushaf page across all 30 juz.
   useEffect(() => {
     if (!tilawaState || activeEngine !== 'tilawa' || !autoScrollFollow) return;
     const parsed = tilawaState.activeKey ? parseTilawaWordKey(tilawaState.activeKey) : null;
@@ -2042,10 +2051,22 @@ export const TadarusView: React.FC = () => {
           if (prev.surahNumber === parsed.surah && parsed.ayah === prev.ayahNumber + 1) {
             return { surahNumber: parsed.surah, ayahNumber: parsed.ayah };
           }
+          // Multi-surah Mushaf pages (e.g. Juz 30 pages 582–604: 112 -> 113 -> 114).
+          if (parsed.surah === prev.surahNumber + 1 && parsed.ayah === 1) {
+            return { surahNumber: parsed.surah, ayahNumber: parsed.ayah };
+          }
           return prev;
         });
         const raf = window.requestAnimationFrame(() => ensureAyahInView(parsed.surah, parsed.ayah));
         return () => window.cancelAnimationFrame(raf);
+      }
+      const lastPageAyah = mushafAyahs[mushafAyahs.length - 1];
+      const movedPastPage =
+        lastPageAyah &&
+        ((parsed.surah === lastPageAyah.surahNumber && parsed.ayah > lastPageAyah.number) ||
+          parsed.surah === lastPageAyah.surahNumber + 1);
+      if (movedPastPage && mushafPage < 604) {
+        setMushafPage((p) => Math.min(604, p + 1));
       }
       return;
     }
@@ -2067,6 +2088,7 @@ export const TadarusView: React.FC = () => {
     autoScrollFollow,
     ensureAyahInView,
     mushafAyahs,
+    mushafPage,
     selectedAyahNum,
     selectedSurah,
     studioMode,
@@ -4451,6 +4473,12 @@ export const TadarusView: React.FC = () => {
                       nabrPrevStatusRef.current = st;
                       setNabrLiveStatus(st);
                       setIsLiveReciting(st !== 'idle');
+                      if (prev === 'idle' && (st === 'connecting' || st === 'listening')) {
+                        setClassicSheetOpen(false);
+                        if (!fullscreenPopup) {
+                          openFullscreenView();
+                        }
+                      }
                       if (st === 'listening') {
                         setNabrTutorDismissedId(null);
                         nabrOrchestratorRef.current?.setReciting(true);
@@ -4554,13 +4582,22 @@ export const TadarusView: React.FC = () => {
                     surahNumber={activeDockSurahNum}
                     ayahNumber={activeDockAyahNum}
                     toAyahNumber={studioMode === 'focus' ? activeDockAyahNum : undefined}
+                    continuousMushaf={isMushafMode}
                     contextLabel="Tadarus"
                     onWordStatuses={handleTilawaStatuses}
                     onOrchestratorSnapshot={(snap) => setTilawaTutorSnap(snap)}
                     resolveWordLabel={resolveArabicWordAt}
                     onStatusChange={(st, err) => {
+                      const prev = tilawaPrevStatusRef.current;
+                      tilawaPrevStatusRef.current = st;
                       setTilawaLiveStatus(st);
                       setIsLiveReciting(st === 'listening');
+                      if (prev === 'idle' && (st === 'loading' || st === 'listening')) {
+                        setClassicSheetOpen(false);
+                        if (!fullscreenPopup) {
+                          openFullscreenView();
+                        }
+                      }
                       if (st === 'listening') {
                         setTilawaTutorDismissedId(null);
                       }
@@ -4603,8 +4640,14 @@ export const TadarusView: React.FC = () => {
                     onLiveFollow={(text) => handleLiveFollow(text, 'speech')}
                     onLivePreview={(p) => setTajweedLivePreview(p.settled || p.tentative ? p : null)}
                     onListeningChange={(listening) => {
+                      const prev = tajweedPrevListeningRef.current;
+                      tajweedPrevListeningRef.current = listening;
                       setIsLiveReciting(listening);
                       if (listening) {
+                        if (!prev && !fullscreenPopup) {
+                          setClassicSheetOpen(false);
+                          openFullscreenView();
+                        }
                         clearHighlights();
                         setTajweedTutorDismissedId(null);
                         setTajweedLivePreview(null);
@@ -4869,6 +4912,9 @@ export const TadarusView: React.FC = () => {
                     type="button"
                     onClick={() => {
                       setClassicSheetOpen(false);
+                      if (!isListening && !isBusy && !fullscreenPopup) {
+                        openFullscreenView();
+                      }
                       if (activeEngine === 'nabr') {
                         nabrPanelRef.current?.toggle();
                       } else if (activeEngine === 'tilawa') {
@@ -4963,6 +5009,7 @@ export const TadarusView: React.FC = () => {
                   onSubmit={(e) => {
                     e.preventDefault();
                     const n = Math.min(604, Math.max(1, Number(mushafPageInput) || 1));
+                    tilawaPanelRef.current?.stop();
                     setMushafPage(n);
                     setMushafPageInput(String(n));
                     selectStudioMode('mushaf');

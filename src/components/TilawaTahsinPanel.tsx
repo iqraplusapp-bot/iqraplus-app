@@ -31,6 +31,8 @@ interface TilawaTahsinPanelProps {
   ayahNumber: number;
   /** Optional ending ayah for declared memorization passage mode (defaults to surah end when omitted). */
   toAyahNumber?: number;
+  /** When true (Mushaf 30-juz mode), allow continuous cross-surah tracking up to 114:6. */
+  continuousMushaf?: boolean;
   contextLabel?: string;
   onWordStatuses?: (state: TilawaWordHighlightState | null) => void;
   onStatusChange?: (status: 'idle' | 'loading' | 'listening' | 'finishing', error?: string | null) => void;
@@ -108,6 +110,7 @@ export const TilawaTahsinPanel = forwardRef<TilawaTahsinPanelHandle, TilawaTahsi
   surahNumber,
   ayahNumber,
   toAyahNumber,
+  continuousMushaf = false,
   onWordStatuses,
   onStatusChange,
   onOrchestratorSnapshot,
@@ -129,12 +132,14 @@ export const TilawaTahsinPanel = forwardRef<TilawaTahsinPanelHandle, TilawaTahsi
   const sessionRef = useRef<TilawaSession | null>(null);
   const unsubRef = useRef<(() => void) | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const pauseTimerRef = useRef<number | null>(null);
   const runIdRef = useRef(0);
   const startingRef = useRef(false);
   const activePassageRef = useRef<{
     surahNumber: number;
     ayahNumber: number;
     toAyahNumber?: number;
+    continuousMushaf: boolean;
   } | null>(null);
   const sessionCounterRef = useRef(0);
   const stateRef = useRef<TilawaWordHighlightState | null>(null);
@@ -202,6 +207,10 @@ export const TilawaTahsinPanel = forwardRef<TilawaTahsinPanelHandle, TilawaTahsi
 
     abortRef.current?.abort();
     abortRef.current = null;
+    if (pauseTimerRef.current !== null) {
+      window.clearTimeout(pauseTimerRef.current);
+      pauseTimerRef.current = null;
+    }
 
     const mic = micRef.current;
     const sess = sessionRef.current;
@@ -211,8 +220,9 @@ export const TilawaTahsinPanel = forwardRef<TilawaTahsinPanelHandle, TilawaTahsi
     unsubRef.current = null;
 
     const prevState = stateRef.current;
+    const activeSurah = prevState?.position?.surah ?? prevState?.surahNumber;
     const shouldDiscard = Boolean(
-      opts?.discardState || (prevState && prevState.surahNumber !== surahNumberRef.current)
+      opts?.discardState || (prevState && activeSurah !== surahNumberRef.current)
     );
 
     if (shouldDiscard) {
@@ -265,7 +275,7 @@ export const TilawaTahsinPanel = forwardRef<TilawaTahsinPanelHandle, TilawaTahsi
         const finalState = shouldDiscard ? null : stateRef.current;
         if (
           finalState &&
-          finalState.surahNumber === surahNumberRef.current &&
+          (finalState.position?.surah ?? finalState.surahNumber) === surahNumberRef.current &&
           (finalState.confirmedKeys.size > 0 || finalState.mistakes.length > 0)
         ) {
           const anchorSurah = finalState.position?.surah ?? finalState.surahNumber;
@@ -307,19 +317,24 @@ export const TilawaTahsinPanel = forwardRef<TilawaTahsinPanelHandle, TilawaTahsi
     const ap = activePassageRef.current;
     const sameSurah = Boolean(ap && ap.surahNumber === surahNumber);
     const sameToAyah = Boolean(ap && ap.toAyahNumber === toAyahNumber);
+    const sameMode = Boolean(ap && ap.continuousMushaf === continuousMushaf);
     const pos = stateRef.current?.position;
     const isNaturalAdvance = Boolean(
-      sameSurah &&
+      sameMode &&
         sameToAyah &&
         pos &&
-        pos.surah === surahNumber &&
-        pos.ayah === ayahNumber &&
-        (!ap?.toAyahNumber || ayahNumber <= ap.toAyahNumber)
+        (ap?.continuousMushaf
+          ? (pos.surah === surahNumber && pos.ayah >= ayahNumber) ||
+            pos.surah === surahNumber + 1
+          : sameSurah &&
+            pos.surah === surahNumber &&
+            pos.ayah === ayahNumber &&
+            (!ap?.toAyahNumber || ayahNumber <= ap.toAyahNumber))
     );
     if (!isNaturalAdvance) {
       void stopSession({ discardState: true });
     }
-  }, [surahNumber, ayahNumber, toAyahNumber, stopSession]);
+  }, [surahNumber, ayahNumber, toAyahNumber, continuousMushaf, stopSession]);
 
   const startSession = useCallback(async () => {
     if (startingRef.current || micRef.current || sessionRef.current || abortRef.current) {
@@ -335,10 +350,12 @@ export const TilawaTahsinPanel = forwardRef<TilawaTahsinPanelHandle, TilawaTahsi
     const targetSurah = surahNumber;
     const targetStartAyah = ayahNumber;
     const targetToAyah = toAyahNumber;
+    const isContinuousMushaf = Boolean(continuousMushaf && !targetToAyah);
     activePassageRef.current = {
       surahNumber: targetSurah,
       ayahNumber: targetStartAyah,
       toAyahNumber: targetToAyah,
+      continuousMushaf: isContinuousMushaf,
     };
 
     setErrorMsg(null);
@@ -374,10 +391,18 @@ export const TilawaTahsinPanel = forwardRef<TilawaTahsinPanelHandle, TilawaTahsi
       setCached(true);
       setProgress(null);
 
-      const session = tilawa.startMemorization(
-        { surah: targetSurah, fromAyah: targetStartAyah, toAyah: endAyah },
-        { pronunciation: true, confirm: { after: 'next-word' } }
-      );
+      const session = isContinuousMushaf
+        ? tilawa.startMemorization(
+            {
+              from: { surah: targetSurah, ayah: targetStartAyah },
+              to: { surah: 114, ayah: 6 },
+            },
+            { pronunciation: true, confirm: { after: 'next-word' } }
+          )
+        : tilawa.startMemorization(
+            { surah: targetSurah, fromAyah: targetStartAyah, toAyah: endAyah },
+            { pronunciation: true, confirm: { after: 'next-word' } }
+          );
       localSession = session;
       sessionRef.current = session;
 
@@ -403,6 +428,35 @@ export const TilawaTahsinPanel = forwardRef<TilawaTahsinPanelHandle, TilawaTahsi
           stateRef.current = next;
           setSnapshot(next);
           onWordStatusesRef.current?.(next);
+
+          // Real-time feedback: feed confirmed Tilawa mistakes to AI Coach · Gemini
+          // with a gentle pause debounce (matching Nabr Pro behavior).
+          const orch = orchestratorRef.current;
+          if (orch && next.mistakes.some((m) => !m.provisionalDue)) {
+            const anchorSurah = next.position?.surah ?? next.surahNumber;
+            const anchorName =
+              SURAHS.find((s) => s.number === anchorSurah)?.name ?? `Surah ${anchorSurah}`;
+            const curSnap = orch.getSnapshot();
+            if (curSnap.status === 'idle' || curSnap.status === 'cancelled') {
+              orch.startSession(anchorSurah, next.position?.ayah ?? next.startAyah, anchorName);
+              orch.setReciting(true);
+            }
+            const ingested = orch.ingestTilawaState({
+              state: next,
+              surahName: anchorName,
+              resolveWordLabel: resolveWordLabelRef.current,
+              sessionEnded: false,
+            });
+            if (ingested.length > 0) {
+              if (pauseTimerRef.current !== null) {
+                window.clearTimeout(pauseTimerRef.current);
+              }
+              pauseTimerRef.current = window.setTimeout(() => {
+                pauseTimerRef.current = null;
+                orchestratorRef.current?.setNaturalPause(true);
+              }, 1800);
+            }
+          }
         }
       });
       unsubRef.current = localUnsub;
@@ -444,7 +498,7 @@ export const TilawaTahsinPanel = forwardRef<TilawaTahsinPanelHandle, TilawaTahsi
         }
       }
     }
-  }, [ayahNumber, c.stageModel, c.stageReference, c.stageWarmup, surahNumber, toAyahNumber]);
+  }, [ayahNumber, c.stageModel, c.stageReference, c.stageWarmup, continuousMushaf, surahNumber, toAyahNumber]);
 
   const toggle = useCallback(() => {
     if (startingRef.current || abortRef.current || micRef.current || sessionRef.current) {
@@ -480,6 +534,10 @@ export const TilawaTahsinPanel = forwardRef<TilawaTahsinPanelHandle, TilawaTahsi
       activePassageRef.current = null;
       abortRef.current?.abort();
       abortRef.current = null;
+      if (pauseTimerRef.current !== null) {
+        window.clearTimeout(pauseTimerRef.current);
+        pauseTimerRef.current = null;
+      }
       unsubRef.current?.();
       unsubRef.current = null;
       const mic = micRef.current;
