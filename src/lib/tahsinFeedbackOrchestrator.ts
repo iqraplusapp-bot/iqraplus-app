@@ -16,6 +16,7 @@
  */
 import type { EngineResult } from './tajweedEngine';
 import type { NabrWordHighlightState } from './nabrTracker';
+import type { TilawaWordHighlightState } from './tilawaClient';
 import type { AppLanguage } from './i18n';
 import { getVerifiedAyahAudioUrls } from './qariAudio';
 
@@ -50,7 +51,7 @@ export interface NormalizedAssessmentEvent {
   repeatCount: number;
   /** Verified human Qari MP3 URLs for pronunciation examples (never synthetic TTS). */
   exampleAudioUrls: string[];
-  source: 'tajweedformer' | 'nabr';
+  source: 'tajweedformer' | 'nabr' | 'tilawa';
 }
 
 export interface VisualWordFeedback {
@@ -528,6 +529,104 @@ export function buildAssessmentEventsFromNabrState(params: {
   return events;
 }
 
+/**
+ * Pure converter turning confirmed Tilawa v6 offline assessments into normalized
+ * structured events for Ustadz AI · Gemini review. Never invents mistakes and skips
+ * provisional `due` omissions when building confirmed tutor cues.
+ */
+export function buildAssessmentEventsFromTilawaState(params: {
+  state: TilawaWordHighlightState;
+  sessionId: string;
+  resolveWordLabel?: (surahNumber: number, ayahNumber: number, zeroBasedWordIndex: number) => string | null;
+  nowMs?: number;
+  getExampleAudioUrls?: (surahNumber: number, ayahNumber: number) => string[];
+  sessionEnded?: boolean;
+}): NormalizedAssessmentEvent[] {
+  const {
+    state,
+    sessionId,
+    resolveWordLabel,
+    nowMs = Date.now(),
+    getExampleAudioUrls,
+    sessionEnded = false,
+  } = params;
+  const audioFor = (s: number, a: number) =>
+    getExampleAudioUrls
+      ? getExampleAudioUrls(s, a)
+      : typeof window !== 'undefined'
+        ? getVerifiedAyahAudioUrls(s, a)
+        : [];
+
+  const events: NormalizedAssessmentEvent[] = [];
+  let seq = 0;
+  const nextId = () => `${sessionId}_tl_${nowMs}_${seq++}`;
+
+  for (const m of state.mistakes) {
+    if (m.provisionalDue) continue;
+    if (!isValidLocation(m.surah, m.ayah)) continue;
+    const wordIdx = Math.max(0, m.word - 1);
+    const rule: AssessmentRule =
+      m.errorClass === 'madd_natural' || m.errorClass === 'long_vowel' || m.errorClass === 'vowel_length'
+        ? 'madd'
+        : m.errorClass === 'qalqalah'
+          ? 'qalqalah'
+          : m.errorClass === 'ghunna' || m.errorClass === 'missing_shadda'
+            ? 'gemination'
+            : m.errorClass === 'wrong_word' || m.errorClass === 'omitted_word' || m.errorClass === 'added_word' || m.errorClass === 'skipped_passage'
+              ? 'word'
+              : 'site';
+
+    events.push({
+      id: nextId(),
+      dedupeKey: makeDedupeKey(m.surah, m.ayah, wordIdx, rule, `${m.errorClass}:${m.message}`),
+      sessionId,
+      timestampMs: nowMs,
+      surahNumber: m.surah,
+      ayahNumber: m.ayah,
+      wordIndex: wordIdx,
+      wordLabel: resolveWordLabel?.(m.surah, m.ayah, wordIdx) ?? null,
+      rule,
+      siteClass: m.errorClass,
+      detailLabel: m.message.slice(0, 140),
+      expectedCounts: m.madd ? [m.madd.expected.min, m.madd.expected.max] : undefined,
+      heardCount: m.madd ? Math.round(m.madd.held * 10) / 10 : undefined,
+      certainty: 'confirmed',
+      isValidated: true,
+      priority: RULE_PRIORITY[rule],
+      repeatCount: 1,
+      exampleAudioUrls: audioFor(m.surah, m.ayah),
+      source: 'tilawa',
+    });
+  }
+
+  if (events.length === 0 && sessionEnded && state.confirmedKeys.size > 0) {
+    const anchorSurah = state.position?.surah ?? state.surahNumber;
+    const anchorAyah = state.position?.ayah ?? state.startAyah;
+    if (isValidLocation(anchorSurah, anchorAyah)) {
+      events.push({
+        id: nextId(),
+        dedupeKey: makeDedupeKey(anchorSurah, anchorAyah, null, 'clean', 'tilawa_session_end'),
+        sessionId,
+        timestampMs: nowMs,
+        surahNumber: anchorSurah,
+        ayahNumber: anchorAyah,
+        wordIndex: null,
+        wordLabel: null,
+        rule: 'clean',
+        detailLabel: `No mistakes or skipped words reported by Tilawa Offline (${state.confirmedKeys.size} words tracked).`,
+        certainty: 'confirmed',
+        isValidated: true,
+        priority: RULE_PRIORITY.clean,
+        repeatCount: 1,
+        exampleAudioUrls: audioFor(anchorSurah, anchorAyah),
+        source: 'tilawa',
+      });
+    }
+  }
+
+  return events;
+}
+
 export class TahsinFeedbackOrchestrator {
   private sessionId: string;
   private status: OrchestratorStatus = 'idle';
@@ -743,6 +842,30 @@ export class TahsinFeedbackOrchestrator {
   }
 
   /**
+   * Ingest confirmed assessments from Tilawa v6 (offline WASM) so Ustadz AI · Gemini
+   * can provide warm end-of-take explanations without re-judging audio.
+   */
+  public ingestTilawaState(params: {
+    state: TilawaWordHighlightState;
+    surahName?: string;
+    resolveWordLabel?: (surahNumber: number, ayahNumber: number, zeroBasedWordIndex: number) => string | null;
+    sessionEnded?: boolean;
+  }): NormalizedAssessmentEvent[] {
+    if (this.destroyed || this.status === 'cancelled') return [];
+    if (params.surahName) this.surahName = params.surahName;
+    const rawEvents = buildAssessmentEventsFromTilawaState({
+      state: params.state,
+      sessionId: this.sessionId,
+      resolveWordLabel: params.resolveWordLabel,
+      nowMs: this.now(),
+      getExampleAudioUrls: this.getExampleAudioUrls,
+      sessionEnded: params.sessionEnded,
+    });
+    if (rawEvents.length === 0) return [];
+    return this.ingestEvents(rawEvents);
+  }
+
+  /**
    * Ingest pre-normalized structured assessment events (e.g. streaming provisional events
    * or unit-test fixtures). Strictly rejects malformed inputs and never invents findings.
    */
@@ -886,7 +1009,7 @@ export class TahsinFeedbackOrchestrator {
     ev: NormalizedAssessmentEvent,
     nowMs: number
   ): NormalizedAssessmentEvent | null {
-    if (!ev || (ev.source !== 'tajweedformer' && ev.source !== 'nabr')) return null;
+    if (!ev || (ev.source !== 'tajweedformer' && ev.source !== 'nabr' && ev.source !== 'tilawa')) return null;
     if (!isValidLocation(ev.surahNumber, ev.ayahNumber)) return null;
     if (!['site', 'madd', 'qalqalah', 'gemination', 'word', 'clean'].includes(ev.rule)) return null;
     if (!['provisional', 'uncertain', 'confirmed'].includes(ev.certainty)) return null;

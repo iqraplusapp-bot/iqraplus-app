@@ -20,7 +20,7 @@ const ALLOWED_RULES = new Set(['site', 'madd', 'qalqalah', 'gemination', 'word',
 const ALLOWED_CERTAINTIES = new Set(['confirmed']);
 const ALLOWED_MODES = new Set(['guided', 'interactive']);
 const ALLOWED_LANGUAGES = new Set(['id', 'en', 'ar']);
-const ALLOWED_SOURCES = new Set(['tajweedformer', 'nabr']);
+const ALLOWED_SOURCES = new Set(['tajweedformer', 'nabr', 'tilawa']);
 
 export interface StructuredTutorEventInput {
   surahNumber: number;
@@ -42,7 +42,7 @@ export interface GeminiTutorVoiceRequest {
   wantAudio: boolean;
   events: StructuredTutorEventInput[];
   learnerQuestion?: string;
-  source?: 'tajweedformer' | 'nabr';
+  source?: 'tajweedformer' | 'nabr' | 'tilawa';
 }
 
 export interface GeminiTutorVoiceResponse {
@@ -144,8 +144,8 @@ export function validateTutorVoiceRequest(raw: unknown): GeminiTutorVoiceRequest
 
   const wantAudio = Boolean(body.wantAudio);
   const rawSource = typeof body.source === 'string' ? body.source : 'tajweedformer';
-  const source: 'tajweedformer' | 'nabr' = ALLOWED_SOURCES.has(rawSource)
-    ? (rawSource as 'tajweedformer' | 'nabr')
+  const source: 'tajweedformer' | 'nabr' | 'tilawa' = ALLOWED_SOURCES.has(rawSource)
+    ? (rawSource as 'tajweedformer' | 'nabr' | 'tilawa')
     : 'tajweedformer';
   const learnerQuestion =
     typeof body.learnerQuestion === 'string' && body.learnerQuestion.trim()
@@ -288,7 +288,12 @@ export async function generateGeminiTutorCoaching(
   const { label: langLabel, ttsLocale } = getLanguageConfig(req.language);
   const ai = getTextClient(apiKey);
 
-  const engineName = req.source === 'nabr' ? 'Nabr Live' : 'TajweedFormer';
+  const engineName =
+    req.source === 'nabr'
+      ? 'Nabr Live'
+      : req.source === 'tilawa'
+        ? 'Tilawa (Offline)'
+        : 'TajweedFormer';
   const systemInstruction = [
     `You are a warm, calm, encouraging Quran recitation tutor / Ustadz (AI Tutor · Gemini) inside iqra+.`,
     `Language: ${langLabel}.`,

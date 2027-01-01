@@ -76,6 +76,15 @@ export default defineConfig(() => {
                 cacheableResponse: { statuses: [0, 200] },
               },
             },
+            {
+              urlPattern: /^https:\/\/tilawa\.dev\/v6\/runtime\/ort\/.*/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'tilawa-ort-wasm-cache',
+                expiration: { maxEntries: 8, maxAgeSeconds: 60 * 60 * 24 * 365 },
+                cacheableResponse: { statuses: [0, 200] },
+              },
+            },
           ],
         },
         devOptions: {
@@ -99,7 +108,7 @@ export default defineConfig(() => {
     ],
     optimizeDeps: {
       include: ['react', 'react-dom', 'react-dom/client', 'lucide-react'],
-      exclude: ['@quran-lab/tajweedformer'],
+      exclude: ['@quran-lab/tajweedformer', '@tilawa/core', 'onnxruntime-web'],
     },
     build: {
       rollupOptions: {

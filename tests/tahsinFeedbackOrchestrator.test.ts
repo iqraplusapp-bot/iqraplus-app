@@ -494,6 +494,84 @@ async function run() {
     assert.equal(endedCleanEvents[0].certainty, 'confirmed');
   });
 
+  // 11. Tilawa Offline mistakes map cleanly to Gemini Coach with source='tilawa'
+  await test('Tilawa Offline skips provisionalDue, maps confirmed mistakes, and emits clean on session end', async () => {
+    const { buildAssessmentEventsFromTilawaState } = await import('../src/lib/tahsinFeedbackOrchestrator.ts');
+    const typeCheckState = (s: import('../src/lib/tilawaClient').TilawaWordHighlightState) => s;
+    const baseState = typeCheckState({
+      sessionId: 3,
+      surahNumber: 1,
+      startAyah: 1,
+      confirmedKeys: new Set(['1:1:1', '1:1:2']),
+      pendingKeys: new Set<string>(),
+      skippedKeys: new Set(['1:1:4']),
+      incorrectKeys: new Set(['1:1:3']),
+      mistakesByKey: new Map(),
+      mistakes: [
+        {
+          id: 'm_due',
+          key: '1:1:4',
+          surah: 1,
+          ayah: 1,
+          word: 4,
+          errorClass: 'omitted_word',
+          confidence: 0.72,
+          isOmission: true,
+          message: 'Kata terlewat',
+          provisionalDue: true,
+        },
+        {
+          id: 'm_conf',
+          key: '1:1:3',
+          surah: 1,
+          ayah: 1,
+          word: 3,
+          errorClass: 'madd_natural',
+          confidence: 0.94,
+          isOmission: false,
+          message: 'Mad terlalu pendek (1 harakat)',
+          provisionalDue: false,
+        },
+      ],
+      activeKey: '1:1:4',
+      position: { surah: 1, ayah: 1, word: 4 },
+      trackerState: 'locked',
+      away: null,
+      modelVersion: 'tilawa-v6-lite-int8@2',
+      updatedAt: Date.now(),
+    });
+
+    const events = buildAssessmentEventsFromTilawaState({
+      state: baseState,
+      sessionId: 'tl_test',
+      resolveWordLabel: () => 'ٱلرَّحْمَٰنِ',
+      getExampleAudioUrls: () => [],
+    });
+    assert.equal(events.length, 1, 'provisionalDue mistake must be skipped; only confirmed sent to Gemini');
+    assert.equal(events[0].source, 'tilawa');
+    assert.equal(events[0].rule, 'madd');
+    assert.equal(events[0].wordIndex, 2);
+    assert.equal(events[0].wordLabel, 'ٱلرَّحْمَٰنِ');
+
+    const cleanMid = buildAssessmentEventsFromTilawaState({
+      state: { ...baseState, mistakes: [], skippedKeys: new Set(), incorrectKeys: new Set() },
+      sessionId: 'tl_test',
+      getExampleAudioUrls: () => [],
+    });
+    assert.equal(cleanMid.length, 0);
+
+    const cleanEnd = buildAssessmentEventsFromTilawaState({
+      state: { ...baseState, mistakes: [], skippedKeys: new Set(), incorrectKeys: new Set() },
+      sessionId: 'tl_test',
+      getExampleAudioUrls: () => [],
+      sessionEnded: true,
+    });
+    assert.equal(cleanEnd.length, 1);
+    assert.equal(cleanEnd[0].source, 'tilawa');
+    assert.equal(cleanEnd[0].rule, 'clean');
+    assert.equal(cleanEnd[0].certainty, 'confirmed');
+  });
+
   console.log(`\n${passed} / ${passed} orchestrator tests passed.`);
 }
 

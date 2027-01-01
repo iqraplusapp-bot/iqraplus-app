@@ -10,6 +10,11 @@ import {
 import { MUSHAF_HIGHLIGHT_SWATCHES } from '../lib/wordHighlight';
 import { TajweedFormerPanel, type TajweedFormerPanelHandle } from './TajweedFormerPanel';
 import { NabrTahsinPanel, type NabrWordHighlightState } from './NabrTahsinPanel';
+import {
+  TilawaTahsinPanel,
+  type TilawaTahsinPanelHandle,
+  type TilawaWordHighlightState,
+} from './TilawaTahsinPanel';
 
 interface UnifiedTahsinPanelProps {
   surahNumber: number;
@@ -17,6 +22,7 @@ interface UnifiedTahsinPanelProps {
   contextLabel?: string;
   onEngineResult?: (result: EngineResult | null, ref: { surahNumber: number; ayahNumber: number }) => void;
   onNabrWordStatuses?: (state: NabrWordHighlightState | null) => void;
+  onTilawaWordStatuses?: (state: TilawaWordHighlightState | null) => void;
   onLiveFollow?: (heardText: string) => void;
   onListeningChange?: (listening: boolean) => void;
   onStartQariFallback?: (surahNumber: number, ayahNumber: number, loopCount?: number) => void;
@@ -91,30 +97,33 @@ export const UnifiedTahsinPanel: React.FC<UnifiedTahsinPanelProps> = ({
   contextLabel,
   onEngineResult,
   onNabrWordStatuses,
+  onTilawaWordStatuses,
   onLiveFollow,
   onListeningChange,
   onStartQariFallback,
   onDrillLogged,
 }) => {
   const { isPro, adminProAccess, language } = useApp();
-  const [selectedEngine, setSelectedEngine] = useState<'quranlab' | 'nabr'>(
+  const [selectedEngine, setSelectedEngine] = useState<'quranlab' | 'nabr' | 'tilawa'>(
     isPro ? 'nabr' : 'quranlab'
   );
   const [showCompare, setShowCompare] = useState(false);
   const [nabrTutorSnap, setNabrTutorSnap] = useState<OrchestratorSnapshot | null>(null);
   const [tfTutorSnap, setTfTutorSnap] = useState<OrchestratorSnapshot | null>(null);
+  const [tilawaTutorSnap, setTilawaTutorSnap] = useState<OrchestratorSnapshot | null>(null);
   const [tutorVoice, setTutorVoice] = useState(true);
   const [dismissedEventId, setDismissedEventId] = useState<string | null>(null);
   const nabrOrchRef = useRef<TahsinFeedbackOrchestrator | null>(null);
   const nabrLatestRef = useRef<NabrWordHighlightState | null>(null);
   const nabrPrevStatusRef = useRef<'idle' | 'connecting' | 'listening' | 'reconnecting'>('idle');
   const tfPanelRef = useRef<TajweedFormerPanelHandle | null>(null);
+  const tilawaPanelRef = useRef<TilawaTahsinPanelHandle | null>(null);
 
   useEffect(() => {
-    if (!isPro) {
+    if (!isPro && selectedEngine === 'nabr') {
       setSelectedEngine('quranlab');
     }
-  }, [isPro]);
+  }, [isPro, selectedEngine]);
 
   useEffect(() => {
     const surahName = SURAHS.find((s) => s.number === surahNumber)?.name ?? `Surah ${surahNumber}`;
@@ -145,6 +154,7 @@ export const UnifiedTahsinPanel: React.FC<UnifiedTahsinPanelProps> = ({
   useEffect(() => {
     nabrOrchRef.current?.setVoiceEnabled(tutorVoice);
     tfPanelRef.current?.setVoiceEnabled(tutorVoice);
+    tilawaPanelRef.current?.setVoiceEnabled(tutorVoice);
   }, [tutorVoice]);
 
   useEffect(() => {
@@ -206,7 +216,8 @@ export const UnifiedTahsinPanel: React.FC<UnifiedTahsinPanelProps> = ({
     []
   );
 
-  const activeEngine = isPro ? selectedEngine : 'quranlab';
+  const activeEngine: 'quranlab' | 'nabr' | 'tilawa' =
+    selectedEngine === 'nabr' && !isPro ? 'quranlab' : selectedEngine;
   const pc = PRO_COPY[language] ?? PRO_COPY.id;
 
   const freeLabel =
@@ -215,14 +226,16 @@ export const UnifiedTahsinPanel: React.FC<UnifiedTahsinPanelProps> = ({
       : language === 'en'
         ? 'Quran Lab + AI Tutor'
         : 'Quran Lab + Tutor AI';
+  const tilawaLabel =
+    language === 'ar' ? 'Tilawa (دون إنترنت)' : language === 'en' ? 'Tilawa (Offline)' : 'Tilawa (Offline)';
   const proLabel =
     language === 'ar' ? 'Nabr مباشر (Pro)' : language === 'en' ? 'Nabr Live (Pro)' : 'Nabr Live (Pro)';
   const tierHint =
     language === 'ar'
-      ? 'مجاني دائماً: Quran Lab · للمشتركين: Nabr'
+      ? 'مجاني: Quran Lab وTilawa · للمشتركين: Nabr'
       : language === 'en'
-        ? 'Free: Quran Lab + OpenRouter Free Tutor · Pro: Nabr Live'
-        : 'Gratis: Quran Lab + Tutor OpenRouter Free · Pro: Nabr Live';
+        ? 'Free: Quran Lab & Tilawa Offline · Pro: Nabr Live'
+        : 'Gratis: Quran Lab & Tilawa Offline · Pro: Nabr Live';
 
   return (
     <div className="space-y-2.5">
@@ -257,13 +270,14 @@ export const UnifiedTahsinPanel: React.FC<UnifiedTahsinPanelProps> = ({
             </button>
           )}
 
-          {isPro && (
-            <div className="inline-flex items-center gap-1 p-0.5 rounded-lg bg-[#E9EEEA] dark:bg-[#19221E]">
+          <div className="inline-flex flex-wrap items-center gap-1 p-0.5 rounded-lg bg-[#E9EEEA] dark:bg-[#19221E]">
+            {isPro && (
               <button
                 type="button"
                 onClick={() => {
                   setSelectedEngine('nabr');
                   onEngineResult?.(null, { surahNumber, ayahNumber });
+                  onTilawaWordStatuses?.(null);
                 }}
                 className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors ${
                   activeEngine === 'nabr'
@@ -273,22 +287,38 @@ export const UnifiedTahsinPanel: React.FC<UnifiedTahsinPanelProps> = ({
               >
                 {proLabel}
               </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setSelectedEngine('quranlab');
-                  onNabrWordStatuses?.(null);
-                }}
-                className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors ${
-                  activeEngine === 'quranlab'
-                    ? 'bg-white dark:bg-[#0D1210] text-[#0F5132] dark:text-[#7BC49A] shadow-xs'
-                    : 'text-[#4F5E56] dark:text-[#9FB0A7]'
-                }`}
-              >
-                {freeLabel}
-              </button>
-            </div>
-          )}
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedEngine('quranlab');
+                onNabrWordStatuses?.(null);
+                onTilawaWordStatuses?.(null);
+              }}
+              className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors ${
+                activeEngine === 'quranlab'
+                  ? 'bg-white dark:bg-[#0D1210] text-[#0F5132] dark:text-[#7BC49A] shadow-xs'
+                  : 'text-[#4F5E56] dark:text-[#9FB0A7]'
+              }`}
+            >
+              {freeLabel}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedEngine('tilawa');
+                onEngineResult?.(null, { surahNumber, ayahNumber });
+                onNabrWordStatuses?.(null);
+              }}
+              className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors ${
+                activeEngine === 'tilawa'
+                  ? 'bg-white dark:bg-[#0D1210] text-[#0F5132] dark:text-[#7BC49A] shadow-xs'
+                  : 'text-[#4F5E56] dark:text-[#9FB0A7]'
+              }`}
+            >
+              {tilawaLabel}
+            </button>
+          </div>
         </div>
       </div>
 
@@ -299,6 +329,16 @@ export const UnifiedTahsinPanel: React.FC<UnifiedTahsinPanelProps> = ({
           contextLabel={contextLabel}
           onWordStatuses={handleNabrStatuses}
           onStatusChange={handleNabrStatusChange}
+        />
+      ) : activeEngine === 'tilawa' ? (
+        <TilawaTahsinPanel
+          ref={tilawaPanelRef}
+          surahNumber={surahNumber}
+          ayahNumber={ayahNumber}
+          contextLabel={contextLabel}
+          onWordStatuses={onTilawaWordStatuses}
+          onOrchestratorSnapshot={setTilawaTutorSnap}
+          onStatusChange={(st) => onListeningChange?.(st === 'listening')}
         />
       ) : (
         <TajweedFormerPanel
@@ -317,12 +357,18 @@ export const UnifiedTahsinPanel: React.FC<UnifiedTahsinPanelProps> = ({
 
       {/* End-of-take AI Tutor / Ustadz Review card from Gemini (grounded in active engine output) */}
       {(() => {
-        const snap = activeEngine === 'nabr' ? nabrTutorSnap : tfTutorSnap;
+        const snap =
+          activeEngine === 'nabr'
+            ? nabrTutorSnap
+            : activeEngine === 'tilawa'
+              ? tilawaTutorSnap
+              : tfTutorSnap;
         const showCard =
           Boolean(snap?.tutorInFlight) ||
           Boolean(snap?.activeTutorResponse && snap.activeTutorResponse.eventId !== dismissedEventId);
         if (!showCard) return null;
-        const engineTitle = activeEngine === 'nabr' ? 'Nabr' : 'TajweedFormer';
+        const engineTitle =
+          activeEngine === 'nabr' ? 'Nabr' : activeEngine === 'tilawa' ? 'Tilawa' : 'TajweedFormer';
         const headerLabel =
           language === 'en'
             ? `${engineTitle} → AI Tutor Review · Gemini`

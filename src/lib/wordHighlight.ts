@@ -1,5 +1,6 @@
 import type { EngineResult } from './tajweedEngine';
 import type { NabrWordHighlightState } from './nabrTracker';
+import type { TilawaWordHighlightState } from './tilawaClient';
 import { isStandaloneWaqfToken, splitWordAndWaqf } from './tajwid';
 
 /**
@@ -92,8 +93,9 @@ export function getWordHighlightStatus(opts: {
   engineResult: EngineResult | null;
   engineRef: { surahNumber: number; ayahNumber: number } | null;
   nabrState: NabrWordHighlightState | null;
+  tilawaState?: TilawaWordHighlightState | null;
 }): { status: MushafWordHighlight; reason?: string; active: boolean } {
-  const { surahNumber, ayahNumber, wordIndex, engineResult, engineRef, nabrState } = opts;
+  const { surahNumber, ayahNumber, wordIndex, engineResult, engineRef, nabrState, tilawaState } = opts;
 
   if (nabrState) {
     // Stable word id: surah:ayah:word, all 1-based (matches Nabr QRCWord and the Hafs word-by-word edition).
@@ -111,6 +113,29 @@ export function getWordHighlightStatus(opts: {
     }
     if (nabrState.pendingKeys.has(key) || active) {
       return { status: 'pending', active };
+    }
+  }
+
+  if (tilawaState) {
+    // Tilawa v6 WordRef uses 1-based surah:ayah:word keys matching Nabr and buildQuranWordOrdinals().
+    const key = `${surahNumber}:${ayahNumber}:${wordIndex + 1}`;
+    const active = tilawaState.activeKey === key;
+    if (tilawaState.skippedKeys.has(key)) {
+      return { status: 'skipped', active };
+    }
+    if (tilawaState.incorrectKeys.has(key)) {
+      const firstMistake = tilawaState.mistakesByKey.get(key)?.[0];
+      return {
+        status: 'incorrect',
+        reason: firstMistake?.message || 'Tilawa',
+        active,
+      };
+    }
+    if (tilawaState.confirmedKeys.has(key)) {
+      return { status: 'confirmed', active };
+    }
+    if (active) {
+      return { status: 'pending', active: true };
     }
   }
 

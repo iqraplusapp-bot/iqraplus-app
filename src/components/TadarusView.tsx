@@ -59,6 +59,8 @@ import {
 import { parseNabrWordKey } from '../lib/nabrTracker';
 import { NabrTahsinPanel, type NabrTahsinPanelHandle, type NabrWordHighlightState } from './NabrTahsinPanel';
 import { TajweedFormerPanel, type TajweedFormerPanelHandle } from './TajweedFormerPanel';
+import { TilawaTahsinPanel, type TilawaTahsinPanelHandle, type TilawaWordHighlightState } from './TilawaTahsinPanel';
+import { parseTilawaWordKey } from '../lib/tilawaClient';
 import {
   TahsinFeedbackOrchestrator,
   type OrchestratorSnapshot,
@@ -106,7 +108,7 @@ const BISMILLAH_TEXT = 'بِسْمِ ٱللَّهِ ٱلرَّحْمَٰنِ ٱ�
 type StudioMode = 'focus' | 'live' | 'mushaf';
 type PaperTheme = 'auto' | 'clean' | 'sepia';
 type MeasureWidth = 'compact' | 'comfortable' | 'wide';
-type TahsinEngineChoice = 'gemini' | 'quranlab' | 'nabr';
+type TahsinEngineChoice = 'gemini' | 'quranlab' | 'nabr' | 'tilawa';
 
 function loadStudioModePref(): StudioMode {
   try {
@@ -168,7 +170,7 @@ interface PracticeMistakeItem {
   aspect: GeminiTahsinFocusPoint['aspect'];
   tip: string;
   createdAt: string;
-  source?: 'gemini' | 'quranlab' | 'nabr' | 'drill';
+  source?: 'gemini' | 'quranlab' | 'nabr' | 'tilawa' | 'drill';
   repeatCount?: number;
 }
 
@@ -215,7 +217,7 @@ function saveMistakeLog(items: PracticeMistakeItem[]) {
 function loadEnginePref(): TahsinEngineChoice | null {
   try {
     const raw = localStorage.getItem(ENGINE_PREF_STORAGE_KEY);
-    if (raw === 'quranlab' || raw === 'gemini' || raw === 'nabr') return raw;
+    if (raw === 'quranlab' || raw === 'gemini' || raw === 'nabr' || raw === 'tilawa') return raw;
     return null;
   } catch {
     return null;
@@ -351,6 +353,8 @@ const COPY: Record<
     engineGeminiDesc: string;
     engineTf: string;
     engineTfDesc: string;
+    engineTilawa: string;
+    engineTilawaDesc: string;
     engineNabr: string;
     engineNabrDesc: string;
     liveModeLabel: string;
@@ -467,11 +471,13 @@ const COPY: Record<
     fullscreen: 'Layar penuh',
     exitFullscreen: 'Keluar layar penuh',
     engineSection: 'Mesin AI Tahsin',
-    proLockedNote: 'Akun Pro/Admin aktif · Bebas pilih Nabr Live, TajweedFormer, atau AI Coach (Gemini).',
+    proLockedNote: 'Akun Pro/Admin aktif · Bebas pilih Nabr Live, TajweedFormer, Tilawa (Offline), atau AI Coach (Gemini).',
     engineGemini: 'AI Coach (Gemini)',
     engineGeminiDesc: 'Analisis audio fleksibel & saran latihan hangat (default gratis).',
     engineTf: 'TajweedFormer',
     engineTfDesc: 'Mesin akustik lokal Quran Lab di perangkat (pasca-baca).',
+    engineTilawa: 'Tilawa (Offline)',
+    engineTilawaDesc: 'Pelacakan kata, hafalan & tajwid langsung di perangkat tanpa server (±42 MB sekali unduh).',
     engineNabr: 'Nabr Live (Pro)',
     engineNabrDesc: 'Pelacakan kata langsung real-time khusus akun Pro.',
     liveModeLabel: 'Cek otomatis tiap 3,2 detik (Gemini)',
@@ -587,11 +593,13 @@ const COPY: Record<
     fullscreen: 'Fullscreen',
     exitFullscreen: 'Exit fullscreen',
     engineSection: 'AI Tahsin Engine',
-    proLockedNote: 'Pro/Admin active · Freely switch between Nabr Live, TajweedFormer, and AI Coach (Gemini).',
+    proLockedNote: 'Pro/Admin active · Freely switch between Nabr Live, TajweedFormer, Tilawa (Offline), and AI Coach (Gemini).',
     engineGemini: 'AI Coach (Gemini)',
     engineGeminiDesc: 'Flexible audio coaching & calm tips (free default).',
     engineTf: 'TajweedFormer',
     engineTfDesc: 'On-device Quran Lab acoustic engine (post-take).',
+    engineTilawa: 'Tilawa (Offline)',
+    engineTilawaDesc: 'On-device word tracking, memorization & tajweed with no server (~42 MB once).',
     engineNabr: 'Nabr Live (Pro)',
     engineNabrDesc: 'Real-time word tracking exclusively for Pro accounts.',
     liveModeLabel: 'Auto-check every 3.2s (Gemini)',
@@ -707,11 +715,13 @@ const COPY: Record<
     fullscreen: 'ملء الشاشة',
     exitFullscreen: 'إنهاء ملء الشاشة',
     engineSection: 'محرك التحسين الذكي',
-    proLockedNote: 'حساب Pro/Admin مفعّل · يمكنك التبديل بحرية بين Nabr وTajweedFormer ومدرب AI (Gemini).',
+    proLockedNote: 'حساب Pro/Admin مفعّل · يمكنك التبديل بحرية بين Nabr وTajweedFormer وTilawa ومدرب AI (Gemini).',
     engineGemini: 'مدرب AI (Gemini)',
     engineGeminiDesc: 'تحليل صوتي مرن ونصائح تدريب هادئة (الافتراضي المجاني).',
     engineTf: 'TajweedFormer',
     engineTfDesc: 'محرك Quran Lab الصوتي المحلي على الجهاز.',
+    engineTilawa: 'Tilawa (دون إنترنت)',
+    engineTilawaDesc: 'تتبع الكلمات والحفظ والتجويد على الجهاز دون خادم (~42 ميجابايت مرة واحدة).',
     engineNabr: 'Nabr مباشر (Pro)',
     engineNabrDesc: 'تتبع مباشر للكلمات حصرياً لحسابات Pro.',
     liveModeLabel: 'فحص تلقائي كل ٣.٢ ثوانٍ (Gemini)',
@@ -832,20 +842,22 @@ export const TadarusView: React.FC = () => {
   const [mushafFocusRef, setMushafFocusRef] = useState<{ surahNumber: number; ayahNumber: number } | null>(null);
   const lastMushafSyncedSurahRef = useRef<number>(1);
 
-  // Engine choice: Pro/Admin default to Nabr Live when unset, and can switch freely among all 3 engines.
+  // Engine choice: Pro/Admin default to Nabr Live when unset, and can switch freely among all 4 engines.
   const [userEnginePref, setUserEnginePref] = useState<TahsinEngineChoice | null>(() => loadEnginePref());
   const activeEngine: TahsinEngineChoice = isPro
     ? (userEnginePref ?? 'nabr')
-    : userEnginePref === 'quranlab'
-      ? 'quranlab'
+    : userEnginePref === 'quranlab' || userEnginePref === 'tilawa'
+      ? userEnginePref
       : 'gemini';
   const [geminiLiveMode, setGeminiLiveMode] = useState(true);
   const [autoKhatamPrompt, setAutoKhatamPrompt] = useState<boolean>(() => loadAutoKhatamPref());
   const [classicSheetOpen, setClassicSheetOpen] = useState(false);
   const nabrPanelRef = useRef<NabrTahsinPanelHandle | null>(null);
   const tajweedPanelRef = useRef<TajweedFormerPanelHandle | null>(null);
+  const tilawaPanelRef = useRef<TilawaTahsinPanelHandle | null>(null);
   const [nabrLiveStatus, setNabrLiveStatus] = useState<'idle' | 'connecting' | 'listening' | 'reconnecting'>('idle');
   const [tajweedLiveStatus, setTajweedLiveStatus] = useState<'idle' | 'loading' | 'listening' | 'finishing'>('idle');
+  const [tilawaLiveStatus, setTilawaLiveStatus] = useState<'idle' | 'loading' | 'listening' | 'finishing'>('idle');
   const lastEngineErrorRef = useRef<string | null>(null);
   const nabrOrchestratorRef = useRef<TahsinFeedbackOrchestrator | null>(null);
   const nabrPauseTimerRef = useRef<number | null>(null);
@@ -857,6 +869,8 @@ export const TadarusView: React.FC = () => {
   const [nabrQuestionDraft, setNabrQuestionDraft] = useState('');
   const [tajweedTutorSnap, setTajweedTutorSnap] = useState<OrchestratorSnapshot | null>(null);
   const [tajweedTutorDismissedId, setTajweedTutorDismissedId] = useState<string | null>(null);
+  const [tilawaTutorSnap, setTilawaTutorSnap] = useState<OrchestratorSnapshot | null>(null);
+  const [tilawaTutorDismissedId, setTilawaTutorDismissedId] = useState<string | null>(null);
   const [tajweedLivePreview, setTajweedLivePreview] = useState<{ settled: string; tentative: string } | null>(null);
   const [geminiReviewBanner, setGeminiReviewBanner] = useState<{
     id: string;
@@ -907,6 +921,7 @@ export const TadarusView: React.FC = () => {
   const [engineResult, setEngineResult] = useState<EngineResult | null>(null);
   const [engineRef, setEngineRef] = useState<{ surahNumber: number; ayahNumber: number } | null>(null);
   const [nabrState, setNabrState] = useState<NabrWordHighlightState | null>(null);
+  const [tilawaState, setTilawaState] = useState<TilawaWordHighlightState | null>(null);
 
   // Gemini AI Coach word focus hints + Mistake Log (locked to the exact assessed ayah)
   const [geminiFocusMap, setGeminiFocusMap] = useState<Record<string, string>>({});
@@ -919,6 +934,7 @@ export const TadarusView: React.FC = () => {
   const [khatamModalSaving, setKhatamModalSaving] = useState(false);
   const nabrPromptedKeyRef = useRef<string>('');
   const loggedNabrMistakeKeysRef = useRef<Set<string>>(new Set());
+  const loggedTilawaMistakeKeysRef = useRef<Set<string>>(new Set());
   const pendingLoopRef = useRef<{ surahNumber: number; ayahNumber: number; loops: 1 | 3 | 5 | 10 } | null>(null);
   const followAyahRef = useRef<{ surahNumber: number; ayahNumber: number } | null>(null);
   const followWordCursorRef = useRef<number>(-1);
@@ -1078,6 +1094,7 @@ export const TadarusView: React.FC = () => {
     }
     nabrPanelRef.current?.stop();
     tajweedPanelRef.current?.stop();
+    tilawaPanelRef.current?.stop();
     if (nabrPauseTimerRef.current !== null) {
       window.clearTimeout(nabrPauseTimerRef.current);
       nabrPauseTimerRef.current = null;
@@ -1086,6 +1103,7 @@ export const TadarusView: React.FC = () => {
     nabrOrchestratorRef.current?.cancel();
     setNabrTutorDismissedId(null);
     setTajweedTutorDismissedId(null);
+    setTilawaTutorDismissedId(null);
     setTajweedLivePreview(null);
     setGeminiReviewBanner(null);
     clearHighlights();
@@ -1219,6 +1237,7 @@ export const TadarusView: React.FC = () => {
       setEngineResult(null);
       setEngineRef(null);
       setNabrState(null);
+      setTilawaState(null);
       setGeminiFocusMap({});
       setGeminiFocusRef(null);
       followAyahRef.current = { surahNumber: selectedSurah, ayahNumber: targetNum };
@@ -1291,6 +1310,7 @@ export const TadarusView: React.FC = () => {
         if (!(activeEngineRef.current === 'nabr' && nabrActiveRef.current)) {
           setNabrState(null);
         }
+        setTilawaState(null);
         setGeminiFocusMap({});
         setGeminiFocusRef(null);
         followWordCursorRef.current = -1;
@@ -1878,6 +1898,44 @@ export const TadarusView: React.FC = () => {
     [appendMistakeItems, language, resolveArabicWordAt]
   );
 
+  const handleTilawaStatuses = useCallback(
+    (state: TilawaWordHighlightState | null) => {
+      setTilawaState(state);
+      if (!state) {
+        loggedTilawaMistakeKeysRef.current.clear();
+        setTilawaTutorDismissedId(null);
+        return;
+      }
+      if (state.mistakes.length > 0) {
+        const stamp = new Date().toISOString().slice(0, 10);
+        const fresh: PracticeMistakeItem[] = [];
+        for (const m of state.mistakes) {
+          if (m.provisionalDue) continue;
+          const dedupeKey = `${state.sessionId}:${m.id}`;
+          if (loggedTilawaMistakeKeysRef.current.has(dedupeKey)) continue;
+          loggedTilawaMistakeKeysRef.current.add(dedupeKey);
+          const meta = SURAHS.find((s) => s.number === m.surah);
+          const arabicWord =
+            resolveArabicWordAt(m.surah, m.ayah, Math.max(0, m.word - 1)) ??
+            (language === 'en' ? `Word ${m.word}` : language === 'ar' ? `كلمة ${m.word}` : `Kata ${m.word}`);
+          fresh.push({
+            id: `tl_${Date.now()}_${m.surah}_${m.ayah}_${m.word}_${m.errorClass}`,
+            surahNumber: m.surah,
+            surahName: meta?.name ?? `Surah ${m.surah}`,
+            ayahNumber: m.ayah,
+            word: arabicWord,
+            aspect: mapNoteToAspect(m.errorClass || m.message),
+            tip: m.message,
+            createdAt: stamp,
+            source: 'tilawa',
+          });
+        }
+        if (fresh.length > 0) appendMistakeItems(fresh);
+      }
+    },
+    [appendMistakeItems, language, resolveArabicWordAt]
+  );
+
   // Scrolls only when the tracked word leaves the comfortable reading area (never per word).
   const ensureAyahInView = useCallback(
     (surahNum: number, ayahNum: number) => {
@@ -1966,6 +2024,54 @@ export const TadarusView: React.FC = () => {
     studioMode,
   ]);
 
+  // Live Tilawa follow: stay strictly locked to the current ayah or advance only sequentially.
+  useEffect(() => {
+    if (!tilawaState || activeEngine !== 'tilawa' || !autoScrollFollow) return;
+    const parsed = tilawaState.activeKey ? parseTilawaWordKey(tilawaState.activeKey) : null;
+    if (!parsed) return;
+
+    if (studioMode === 'mushaf') {
+      const onPage = mushafAyahs.some(
+        (a) => a.surahNumber === parsed.surah && a.number === parsed.ayah
+      );
+      if (onPage) {
+        setMushafFocusRef((prev) => {
+          if (!prev) return { surahNumber: parsed.surah, ayahNumber: parsed.ayah };
+          if (prev.surahNumber === parsed.surah && prev.ayahNumber === parsed.ayah) return prev;
+          if (prev.surahNumber === parsed.surah && parsed.ayah === prev.ayahNumber + 1) {
+            return { surahNumber: parsed.surah, ayahNumber: parsed.ayah };
+          }
+          return prev;
+        });
+        const raf = window.requestAnimationFrame(() => ensureAyahInView(parsed.surah, parsed.ayah));
+        return () => window.cancelAnimationFrame(raf);
+      }
+      return;
+    }
+
+    if (parsed.surah !== selectedSurah) return;
+    if (studioMode === 'focus') {
+      if (parsed.ayah !== selectedAyahNum) return;
+    } else if (studioMode === 'live') {
+      if (parsed.ayah === selectedAyahNum + 1) {
+        setSelectedAyahNum(parsed.ayah);
+      } else if (parsed.ayah !== selectedAyahNum) {
+        return;
+      }
+    }
+    const raf = window.requestAnimationFrame(() => ensureAyahInView(parsed.surah, parsed.ayah));
+    return () => window.cancelAnimationFrame(raf);
+  }, [
+    activeEngine,
+    autoScrollFollow,
+    ensureAyahInView,
+    mushafAyahs,
+    selectedAyahNum,
+    selectedSurah,
+    studioMode,
+    tilawaState,
+  ]);
+
   // Resume + auto-advance for Pro Nabr Live once the surah finishes (exit_code 8).
   useEffect(() => {
     if (!nabrState || activeEngine !== 'nabr' || !nabrState.surahFinished) return;
@@ -2029,6 +2135,7 @@ export const TadarusView: React.FC = () => {
     setEngineResult(null);
     setEngineRef(null);
     setNabrState(null);
+    setTilawaState(null);
     setGeminiFocusMap({});
     setGeminiFocusRef(null);
     resetAutoFollow();
@@ -2928,6 +3035,7 @@ export const TadarusView: React.FC = () => {
     followedKeys.size > 0 ||
     Boolean(activeFollowKey) ||
     Boolean(nabrState && (isMushafMode || nabrState.surahNumber === selectedSurah)) ||
+    Boolean(tilawaState && (isMushafMode || tilawaState.surahNumber === selectedSurah)) ||
     Boolean(engineResult) ||
     Object.keys(geminiFocusMap).length > 0;
   const dailyTarget = khatamPlan ? (khatamPlan.totalPages / khatamPlan.targetDays).toFixed(1) : '20.1';
@@ -2938,7 +3046,9 @@ export const TadarusView: React.FC = () => {
       ? 'Nabr Live (Pro)'
       : activeEngine === 'quranlab'
         ? 'TajweedFormer'
-        : 'AI Coach · Gemini';
+        : activeEngine === 'tilawa'
+          ? 'Tilawa (Offline)'
+          : 'AI Coach · Gemini';
 
   return (
     <div
@@ -3437,6 +3547,7 @@ export const TadarusView: React.FC = () => {
                                     engineResult,
                                     engineRef,
                                     nabrState,
+                                    tilawaState,
                                   });
                                   const normWord = normalizeArabicMatch(cleanWord);
                                   const geminiTip =
@@ -3793,6 +3904,7 @@ export const TadarusView: React.FC = () => {
                         engineResult,
                         engineRef,
                         nabrState,
+                        tilawaState,
                       });
                       const normWord = normalizeArabicMatch(cleanWord);
                       const geminiTip =
@@ -4416,6 +4528,50 @@ export const TadarusView: React.FC = () => {
                   </form>
                 </div>
               </div>
+            ) : activeEngine === 'tilawa' ? (
+              <div
+                className={`fixed left-1/2 -translate-x-1/2 w-[min(94vw,40rem)] max-h-[62vh] overflow-y-auto rounded-3xl border border-[#DCE3DD] dark:border-[#24302A] bg-white/97 dark:bg-[#131A17]/97 backdrop-blur-md shadow-2xl ${
+                  classicSheetOpen ? '' : 'hidden'
+                } ${fullscreenPopup ? 'bottom-24 z-[58]' : 'bottom-40 lg:bottom-24 z-40'}`}
+              >
+                <div className="px-5 py-3 border-b border-[#E6ECE7] dark:border-[#212C27] flex items-center justify-between sticky top-0 bg-white/95 dark:bg-[#131A17]/95 backdrop-blur-sm">
+                  <span className="text-xs font-semibold flex items-center gap-1.5">
+                    <Sparkles className="w-3.5 h-3.5 text-[#0F5132] dark:text-[#7BC49A]" />
+                    <span>{activeEngineLabel}</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setClassicSheetOpen(false)}
+                    className="text-[11px] font-semibold px-2 py-1 rounded-lg hover:bg-black/5 dark:hover:bg-white/5"
+                  >
+                    {c.hide}
+                  </button>
+                </div>
+                <div className="p-4">
+                  <TilawaTahsinPanel
+                    ref={tilawaPanelRef}
+                    surahNumber={activeDockSurahNum}
+                    ayahNumber={activeDockAyahNum}
+                    contextLabel="Tadarus"
+                    onWordStatuses={handleTilawaStatuses}
+                    onOrchestratorSnapshot={(snap) => setTilawaTutorSnap(snap)}
+                    resolveWordLabel={resolveArabicWordAt}
+                    onStatusChange={(st, err) => {
+                      setTilawaLiveStatus(st);
+                      setIsLiveReciting(st === 'listening');
+                      if (st === 'listening') {
+                        setTilawaTutorDismissedId(null);
+                      }
+                      if (err && err !== lastEngineErrorRef.current && !classicSheetOpen) {
+                        lastEngineErrorRef.current = err;
+                        showToast(err);
+                      } else if (!err) {
+                        lastEngineErrorRef.current = null;
+                      }
+                    }}
+                  />
+                </div>
+              </div>
             ) : (
               <div
                 className={`fixed left-1/2 -translate-x-1/2 w-[min(94vw,40rem)] max-h-[62vh] overflow-y-auto rounded-3xl border border-[#DCE3DD] dark:border-[#24302A] bg-white/97 dark:bg-[#131A17]/97 backdrop-blur-md shadow-2xl ${
@@ -4501,16 +4657,21 @@ export const TadarusView: React.FC = () => {
                 </div>
               )}
 
-            {/* Compact non-blocking AI Coach · Gemini card synced to Nabr Live or TajweedFormer */}
+            {/* Compact non-blocking AI Coach · Gemini card synced to Nabr Live, Tilawa Offline, or TajweedFormer */}
             {!classicSheetOpen && (() => {
               const isNabr = activeEngine === 'nabr';
-              const snap = isNabr ? nabrTutorSnap : tajweedTutorSnap;
-              const dismissedId = isNabr ? nabrTutorDismissedId : tajweedTutorDismissedId;
+              const isTilawa = activeEngine === 'tilawa';
+              const snap = isNabr ? nabrTutorSnap : isTilawa ? tilawaTutorSnap : tajweedTutorSnap;
+              const dismissedId = isNabr
+                ? nabrTutorDismissedId
+                : isTilawa
+                  ? tilawaTutorDismissedId
+                  : tajweedTutorDismissedId;
               const showCard =
                 Boolean(snap?.tutorInFlight) ||
                 Boolean(snap?.activeTutorResponse && snap.activeTutorResponse.eventId !== dismissedId);
               if (!showCard) return null;
-              const engineTitle = isNabr ? 'Nabr' : 'TajweedFormer';
+              const engineTitle = isNabr ? 'Nabr' : isTilawa ? 'Tilawa' : 'TajweedFormer';
               return (
                 <div
                   className={`fixed left-1/2 -translate-x-1/2 w-[min(92vw,32rem)] rounded-2xl border border-[#DCE3DD] dark:border-[#24302A] bg-white/95 dark:bg-[#131A17]/95 backdrop-blur-md shadow-xl px-3.5 py-2.5 text-xs ${
@@ -4540,6 +4701,7 @@ export const TadarusView: React.FC = () => {
                           setNabrTutorVoice((v) => {
                             const next = !v;
                             tajweedPanelRef.current?.setVoiceEnabled(next);
+                            tilawaPanelRef.current?.setVoiceEnabled(next);
                             return next;
                           });
                         }}
@@ -4563,6 +4725,7 @@ export const TadarusView: React.FC = () => {
                           onClick={() => {
                             const id = snap.activeTutorResponse!.eventId;
                             if (isNabr) setNabrTutorDismissedId(id);
+                            else if (isTilawa) setTilawaTutorDismissedId(id);
                             else setTajweedTutorDismissedId(id);
                           }}
                           aria-label={c.close}
@@ -4602,9 +4765,14 @@ export const TadarusView: React.FC = () => {
               );
             })()}
 
-            {/* Floating Bottom Mic Bar for Nabr Live (Pro) / TajweedFormer (Direct Start/Stop, No Popup) */}
+            {/* Floating Bottom Mic Bar for Nabr Live (Pro) / Tilawa Offline / TajweedFormer (Direct Start/Stop, No Popup) */}
             {(() => {
-              const engineStatus = activeEngine === 'nabr' ? nabrLiveStatus : tajweedLiveStatus;
+              const engineStatus =
+                activeEngine === 'nabr'
+                  ? nabrLiveStatus
+                  : activeEngine === 'tilawa'
+                    ? tilawaLiveStatus
+                    : tajweedLiveStatus;
               const isListening = engineStatus === 'listening';
               const isBusy =
                 engineStatus === 'connecting' ||
@@ -4701,6 +4869,8 @@ export const TadarusView: React.FC = () => {
                       setClassicSheetOpen(false);
                       if (activeEngine === 'nabr') {
                         nabrPanelRef.current?.toggle();
+                      } else if (activeEngine === 'tilawa') {
+                        tilawaPanelRef.current?.toggle();
                       } else {
                         tajweedPanelRef.current?.toggle();
                       }
@@ -5064,6 +5234,24 @@ export const TadarusView: React.FC = () => {
                   >
                     <p className="font-semibold">{c.engineTf}</p>
                     <p className={`text-[11px] mt-0.5 ${mutedTextClass}`}>{c.engineTfDesc}</p>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => selectEngine('tilawa')}
+                    className={`w-full text-start rounded-xl border p-3 transition-colors ${
+                      activeEngine === 'tilawa'
+                        ? 'border-[#0F5132] bg-[#E8F1EC]/70 dark:bg-[#173024]/70'
+                        : 'border-[#DCE3DD] dark:border-[#24302A] hover:border-[#0F5132]/40'
+                    }`}
+                  >
+                    <p className="font-semibold flex items-center justify-between gap-2">
+                      <span>{c.engineTilawa}</span>
+                      <span className="text-[10px] font-semibold uppercase tracking-wide text-[#0F5132] dark:text-[#7BC49A]">
+                        Offline
+                      </span>
+                    </p>
+                    <p className={`text-[11px] mt-0.5 ${mutedTextClass}`}>{c.engineTilawaDesc}</p>
                   </button>
                 </div>
 
@@ -5800,6 +5988,7 @@ export const TadarusView: React.FC = () => {
                                   engineResult,
                                   engineRef,
                                   nabrState,
+                                  tilawaState,
                                 });
                                 const normWord = normalizeArabicMatch(cleanWord);
                                 const geminiTip =
@@ -5944,6 +6133,7 @@ export const TadarusView: React.FC = () => {
                           engineResult,
                           engineRef,
                           nabrState,
+                          tilawaState,
                         });
                         const normWord = normalizeArabicMatch(cleanWord);
                         const geminiTip =

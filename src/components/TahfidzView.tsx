@@ -25,6 +25,7 @@ import { formatAyahMarker, isStandaloneWaqfToken, splitWordAndWaqf, toArabicDigi
 import { WaqfBadges } from './WaqfGlyph';
 import { buildQuranWordOrdinals, countEngineFlags, getWordHighlightStatus, type MushafWordHighlight } from '../lib/wordHighlight';
 import type { NabrWordHighlightState } from './NabrTahsinPanel';
+import type { TilawaWordHighlightState } from './TilawaTahsinPanel';
 import { UnifiedTahsinPanel } from './UnifiedTahsinPanel';
 import { clearMediaSession, playArabicWithFallback, updateMediaSession } from '../lib/qariAudio';
 import { ARABIC_SIZE_MAP, QARI_OPTIONS, useReaderPrefs, type ArabicFontSize, type QariId } from '../lib/readerPrefs';
@@ -104,6 +105,7 @@ export const TahfidzView: React.FC = () => {
   const [engineResult, setEngineResult] = useState<EngineResult | null>(null);
   const [engineRef, setEngineRef] = useState<{ surahNumber: number; ayahNumber: number } | null>(null);
   const [nabrState, setNabrState] = useState<NabrWordHighlightState | null>(null);
+  const [tilawaState, setTilawaState] = useState<TilawaWordHighlightState | null>(null);
 
   // Self-recording playback (local only) & Qari playback
   const [recording, setRecording] = useState(false);
@@ -238,6 +240,7 @@ export const TahfidzView: React.FC = () => {
     setEngineResult(null);
     setEngineRef(null);
     setNabrState(null);
+    setTilawaState(null);
     setSubmitMsg(null);
   }, []);
 
@@ -331,6 +334,10 @@ export const TahfidzView: React.FC = () => {
 
   const handleNabrStatuses = useCallback((state: NabrWordHighlightState | null) => {
     setNabrState(state);
+  }, []);
+
+  const handleTilawaStatuses = useCallback((state: TilawaWordHighlightState | null) => {
+    setTilawaState(state);
   }, []);
 
   const speakWord = async (arabicWord: string) => {
@@ -553,13 +560,25 @@ export const TahfidzView: React.FC = () => {
 
   const highlightStats = useMemo(() => {
     const nabrActive = nabrState && nabrState.surahNumber === engineSurahNum;
-    const confirmed = nabrActive ? nabrState.confirmedKeys.size : 0;
-    const pending = nabrActive ? nabrState.pendingKeys.size : 0;
+    const tilawaActive = tilawaState && tilawaState.surahNumber === engineSurahNum;
+    const confirmed = nabrActive
+      ? nabrState.confirmedKeys.size
+      : tilawaActive
+        ? tilawaState.confirmedKeys.size
+        : 0;
+    const pending = nabrActive ? nabrState.pendingKeys.size : tilawaActive && tilawaState.activeKey ? 1 : 0;
     const review = nabrActive
       ? nabrState.incorrectKeys.size + nabrState.skippedKeys.size
-      : countEngineFlags(engineResult);
-    return { confirmed, pending, review, engineActive: Boolean(nabrActive || engineResult) };
-  }, [nabrState, engineSurahNum, engineResult]);
+      : tilawaActive
+        ? tilawaState.incorrectKeys.size + tilawaState.skippedKeys.size
+        : countEngineFlags(engineResult);
+    return {
+      confirmed,
+      pending,
+      review,
+      engineActive: Boolean(nabrActive || tilawaActive || engineResult),
+    };
+  }, [nabrState, tilawaState, engineSurahNum, engineResult]);
 
   const applyPageJump = (e: React.FormEvent) => {
     e.preventDefault();
@@ -926,6 +945,7 @@ export const TahfidzView: React.FC = () => {
                 contextLabel="Tahfidz"
                 onEngineResult={handleEngineResult}
                 onNabrWordStatuses={handleNabrStatuses}
+                onTilawaWordStatuses={handleTilawaStatuses}
               />
             )}
 
@@ -1169,6 +1189,7 @@ export const TahfidzView: React.FC = () => {
                               engineResult,
                               engineRef,
                               nabrState,
+                              tilawaState,
                             });
                             const shouldHideByMode =
                               hideMode === 'full' || (hideMode === 'half' && gIdxNow % 2 === 1);
