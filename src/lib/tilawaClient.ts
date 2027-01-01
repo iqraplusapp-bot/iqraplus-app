@@ -18,8 +18,10 @@ import type {
   TrackerState,
   WordRef,
 } from '@tilawa/core';
-import type { LoadProgress, Tilawa } from '@tilawa/core/web';
+import type { LoadProgress, PreparedMicrophone, Tilawa } from '@tilawa/core/web';
 import type { AppLanguage } from './i18n';
+
+export type TilawaSessionMode = 'memorization' | 'free';
 
 export const TILAWA_CACHE_NAME = 'tilawa-models-v6';
 export const TILAWA_ORT_WASM_URL = 'https://tilawa.dev/v6/runtime/ort/1.30.0/';
@@ -43,12 +45,15 @@ export interface TilawaMistake {
 
 export interface TilawaWordHighlightState {
   sessionId: number;
+  mode: TilawaSessionMode;
   surahNumber: number;
   startAyah: number;
   confirmedKeys: ReadonlySet<string>;
   pendingKeys: ReadonlySet<string>;
   skippedKeys: ReadonlySet<string>;
   incorrectKeys: ReadonlySet<string>;
+  /** Set of `surah:ayah` identifiers confirmed in this session (mirrors SDK ayahsRecited). */
+  ayahsRecited: ReadonlySet<string>;
   mistakesByKey: ReadonlyMap<string, TilawaMistake[]>;
   mistakes: TilawaMistake[];
   /** 1-based word key currently tracked (`surah:ayah:word`). */
@@ -56,6 +61,7 @@ export interface TilawaWordHighlightState {
   position: WordRef | null;
   trackerState: TrackerState;
   away: WordRef | null;
+  supportedClasses: readonly ErrorClass[];
   modelVersion: string | null;
   updatedAt: number;
 }
@@ -126,22 +132,26 @@ export function formatTilawaErrorLabel(
 export function createInitialTilawaState(
   sessionId: number,
   surahNumber: number,
-  startAyah: number
+  startAyah: number,
+  mode: TilawaSessionMode = 'memorization'
 ): TilawaWordHighlightState {
   return {
     sessionId,
+    mode,
     surahNumber,
     startAyah,
     confirmedKeys: new Set(),
     pendingKeys: new Set(),
     skippedKeys: new Set(),
     incorrectKeys: new Set(),
+    ayahsRecited: new Set(),
     mistakesByKey: new Map(),
     mistakes: [],
     activeKey: null,
     position: null,
     trackerState: 'acquiring',
     away: null,
+    supportedClasses: [],
     modelVersion: null,
     updatedAt: Date.now(),
   };
@@ -180,6 +190,7 @@ export function applyTilawaEvent(
   if (event.type === 'capabilities') {
     return {
       ...prev,
+      supportedClasses: Array.isArray(event.supported) ? event.supported : prev.supportedClasses,
       modelVersion: event.modelVersion || prev.modelVersion,
       updatedAt: Date.now(),
     };
@@ -188,6 +199,7 @@ export function applyTilawaEvent(
   if (event.type === 'position') {
     const confirmedKeys = new Set(prev.confirmedKeys);
     const pendingKeys = new Set<string>();
+    const ayahsRecited = new Set(prev.ayahsRecited);
 
     if (Array.isArray(event.withdrawn)) {
       for (const w of event.withdrawn) {
@@ -206,13 +218,21 @@ export function applyTilawaEvent(
 
       if (event.state === 'locked') {
         confirmedKeys.add(topKey);
+        ayahsRecited.add(`${top.word.surah}:${top.word.ayah}`);
         // Backfill single-ayah span words covered prior to current word
         if (top.span.start.surah === top.word.surah && top.span.start.ayah === top.word.ayah) {
           for (let w = top.span.start.word; w <= top.word.word; w += 1) {
             confirmedKeys.add(tilawaWordKey(top.word.surah, top.word.ayah, w));
           }
+        } else {
+          // Cross-ayah lock: mark span start and current ayah words from word 1
+          confirmedKeys.add(tilawaWordKey(top.span.start.surah, top.span.start.ayah, top.span.start.word));
+          ayahsRecited.add(`${top.span.start.surah}:${top.span.start.ayah}`);
+          for (let w = 1; w <= top.word.word; w += 1) {
+            confirmedKeys.add(tilawaWordKey(top.word.surah, top.word.ayah, w));
+          }
         }
-      } else {
+      } else if (event.state !== 'lost') {
         pendingKeys.add(topKey);
       }
     }
@@ -220,12 +240,14 @@ export function applyTilawaEvent(
     if (event.previousWordSupport) {
       const pw = event.previousWordSupport.word;
       confirmedKeys.add(tilawaWordKey(pw.surah, pw.ayah, pw.word));
+      ayahsRecited.add(`${pw.surah}:${pw.ayah}`);
     }
 
     return {
       ...prev,
       confirmedKeys,
       pendingKeys,
+      ayahsRecited,
       activeKey,
       position,
       trackerState: event.state,
@@ -345,6 +367,58 @@ export async function disposeTilawaEngine(): Promise<void> {
   }
 }
 
+/**
+ * Acquires AudioContext + MediaStream synchronously inside the user's tap gesture
+ * (required on iOS Safari before awaiting the first ~42 MB WASM/model download).
+ * Matches `@tilawa/core/web`'s `PreparedMicrophone` contract with zero upfront bundle cost.
+ */
+export function prepareTilawaMicSync(): PreparedMicrophone {
+  if (typeof window === 'undefined') {
+    throw Object.assign(new Error('No microphone API in this environment'), { reason: 'unavailable' });
+  }
+  if (!navigator?.mediaDevices?.getUserMedia) {
+    if (window.isSecureContext === false) {
+      throw Object.assign(new Error('Tilawa microphone requires HTTPS or localhost.'), {
+        reason: 'insecure-context',
+      });
+    }
+    throw Object.assign(new Error('No microphone API in this environment'), { reason: 'unavailable' });
+  }
+  const AudioCtx =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  if (!AudioCtx) {
+    throw Object.assign(new Error('AudioContext is not supported in this browser.'), {
+      reason: 'unavailable',
+    });
+  }
+  const context = new AudioCtx();
+  void context.resume().catch(() => {});
+  const stream = navigator.mediaDevices.getUserMedia({
+    audio: {
+      channelCount: 1,
+      echoCancellation: false,
+      noiseSuppression: false,
+      autoGainControl: false,
+    },
+  });
+  stream.catch(() => {});
+  let released = false;
+  return {
+    context,
+    stream,
+    release() {
+      if (released) return;
+      released = true;
+      void stream.then(
+        (s) => s.getTracks().forEach((t) => t.stop()),
+        () => {}
+      );
+      void context.close().catch(() => {});
+    },
+  };
+}
+
 export function formatTilawaErrorMessage(err: unknown, language: AppLanguage = 'id'): string {
   const name = err instanceof Error ? err.name : '';
   const msg = err instanceof Error ? err.message : String(err);
@@ -370,6 +444,20 @@ export function formatTilawaErrorMessage(err: unknown, language: AppLanguage = '
       : language === 'ar'
         ? 'يتطلب ميكروفون Tilawa اتصال HTTPS أو localhost.'
         : 'Mikrofon Tilawa memerlukan koneksi HTTPS atau localhost.';
+  }
+  if (name === 'ModelIntegrityError') {
+    return language === 'en'
+      ? 'Downloaded Tilawa model failed integrity verification. Retry to download cleanly.'
+      : language === 'ar'
+        ? 'فشل التحقق من سلامة نموذج Tilawa. أعد المحاولة للتحميل مجدداً.'
+        : 'Integritas file model Tilawa tidak valid. Silakan coba unduh ulang.';
+  }
+  if (name === 'ModelBudgetError') {
+    return language === 'en'
+      ? 'Tilawa model exceeded device storage or memory budget.'
+      : language === 'ar'
+        ? 'تجاوز نموذج Tilawa سعة الذاكرة أو التخزين المتاحة.'
+        : 'Ukuran model Tilawa melebihi kapasitas memori atau penyimpanan perangkat.';
   }
   if (name === 'TilawaLoadError' || msg.toLowerCase().includes('fetch')) {
     return language === 'en'

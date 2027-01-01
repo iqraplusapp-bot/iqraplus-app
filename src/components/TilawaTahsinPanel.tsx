@@ -4,12 +4,15 @@ import type { TilawaSession } from '@tilawa/core';
 import type { Microphone } from '@tilawa/core/web';
 import { useApp } from '../contexts/AppContext';
 import { SURAHS } from '../data/surahs';
+import type { PreparedMicrophone } from '@tilawa/core/web';
 import {
   applyTilawaEvent,
   createInitialTilawaState,
   formatTilawaErrorMessage,
   isTilawaModelCached,
   loadTilawaEngine,
+  prepareTilawaMicSync,
+  type TilawaSessionMode,
   type TilawaWordHighlightState,
 } from '../lib/tilawaClient';
 import {
@@ -61,6 +64,17 @@ const COPY = {
     stageModel: 'Mengunduh model suara',
     stageReference: 'Memuat referensi Hafs',
     stageWarmup: 'Menyiapkan mesin WASM',
+    modeMemorization: 'Hafalan',
+    modeFree: 'Tilawah Bebas',
+    modeHintFree: 'Baca dari surat mana saja di 30 juz — Tilawa akan menemukan ayatnya otomatis.',
+    pronunciationLabel: 'Tajwid & Pelafalan',
+    ayahsCount: 'Ayat',
+    stateAcquiring: 'Mencari ayat…',
+    stateLocked: 'Terkunci',
+    stateAmbiguous: 'Memastikan posisi…',
+    stateLost: 'Menunggu suara…',
+    awayPrefix: 'Terdeteksi di',
+    awaySuffix: '— kembali ke bacaan yang dituju.',
   },
   en: {
     title: 'Tilawa Offline (On-Device)',
@@ -82,6 +96,17 @@ const COPY = {
     stageModel: 'Downloading acoustic model',
     stageReference: 'Loading Hafs reference',
     stageWarmup: 'Warming up WASM engine',
+    modeMemorization: 'Memorization',
+    modeFree: 'Find by Reciting',
+    modeHintFree: 'Recite from anywhere across all 30 juz — Tilawa locks onto the ayah automatically.',
+    pronunciationLabel: 'Pronunciation & Tajweed',
+    ayahsCount: 'Ayahs',
+    stateAcquiring: 'Finding ayah…',
+    stateLocked: 'Locked',
+    stateAmbiguous: 'Confirming position…',
+    stateLost: 'Waiting for audio…',
+    awayPrefix: 'Heard at',
+    awaySuffix: '— return to your declared passage.',
   },
   ar: {
     title: 'Tilawa بدون إنترنت (على الجهاز)',
@@ -103,6 +128,17 @@ const COPY = {
     stageModel: 'تحميل النموذج الصوتي',
     stageReference: 'تحميل مرجع حفص',
     stageWarmup: 'تهيئة محرك WASM',
+    modeMemorization: 'حفظ',
+    modeFree: 'تلاوة حرة',
+    modeHintFree: 'اقرأ من أي موضع في المصحف وسيتم تحديد السورة والآية تلقائياً.',
+    pronunciationLabel: 'النطق والتجويد',
+    ayahsCount: 'الآيات',
+    stateAcquiring: 'جارٍ تحديد الآية…',
+    stateLocked: 'متتبّع',
+    stateAmbiguous: 'تأكيد الموضع…',
+    stateLost: 'بانتظار الصوت…',
+    awayPrefix: 'سُمع في',
+    awaySuffix: '— عُد إلى المقطع المحدد.',
   },
 } as const;
 
@@ -125,17 +161,24 @@ export const TilawaTahsinPanel = forwardRef<TilawaTahsinPanelHandle, TilawaTahsi
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [snapshot, setSnapshot] = useState<TilawaWordHighlightState | null>(null);
   const [voiceEnabled, setVoiceEnabled] = useState(true);
+  const [recitationMode, setRecitationMode] = useState<TilawaSessionMode>('memorization');
+  const [pronunciationEnabled, setPronunciationEnabled] = useState(true);
+  const [micLevelPct, setMicLevelPct] = useState(0);
   const [questionDraft, setQuestionDraft] = useState('');
   const [orchSnap, setOrchSnap] = useState<OrchestratorSnapshot | null>(null);
 
   const micRef = useRef<Microphone | null>(null);
+  const preparedMicRef = useRef<PreparedMicrophone | null>(null);
   const sessionRef = useRef<TilawaSession | null>(null);
   const unsubRef = useRef<(() => void) | null>(null);
+  const onEndedUnsubRef = useRef<(() => void) | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const pauseTimerRef = useRef<number | null>(null);
+  const lastLevelTsRef = useRef(0);
   const runIdRef = useRef(0);
   const startingRef = useRef(false);
   const activePassageRef = useRef<{
+    mode: TilawaSessionMode;
     surahNumber: number;
     ayahNumber: number;
     toAyahNumber?: number;
@@ -213,11 +256,16 @@ export const TilawaTahsinPanel = forwardRef<TilawaTahsinPanelHandle, TilawaTahsi
     }
 
     const mic = micRef.current;
+    const prepared = preparedMicRef.current;
     const sess = sessionRef.current;
     const unsub = unsubRef.current;
+    const onEndedUnsub = onEndedUnsubRef.current;
     micRef.current = null;
+    preparedMicRef.current = null;
     sessionRef.current = null;
     unsubRef.current = null;
+    onEndedUnsubRef.current = null;
+    setMicLevelPct(0);
 
     const prevState = stateRef.current;
     const activeSurah = prevState?.position?.surah ?? prevState?.surahNumber;
@@ -227,12 +275,14 @@ export const TilawaTahsinPanel = forwardRef<TilawaTahsinPanelHandle, TilawaTahsi
 
     if (shouldDiscard) {
       unsub?.();
+      onEndedUnsub?.();
       stateRef.current = null;
       setSnapshot(null);
       onWordStatusesRef.current?.(null);
     }
 
     if (!mic && !sess) {
+      prepared?.release();
       orchestratorRef.current?.setReciting(false);
       if (stopRunId === runIdRef.current) {
         setStatus('idle');
@@ -268,6 +318,8 @@ export const TilawaTahsinPanel = forwardRef<TilawaTahsinPanelHandle, TilawaTahsi
       // ignore stop errors
     } finally {
       unsub?.();
+      onEndedUnsub?.();
+      prepared?.release();
 
       const orch = orchestratorRef.current;
       if (orch) {
@@ -315,6 +367,9 @@ export const TilawaTahsinPanel = forwardRef<TilawaTahsinPanelHandle, TilawaTahsi
     if (!hasActiveOrLoading) return;
 
     const ap = activePassageRef.current;
+    // Free Recitation ("Find by Reciting") intentionally follows any surah/ayah the user recites.
+    if (ap?.mode === 'free') return;
+
     const sameSurah = Boolean(ap && ap.surahNumber === surahNumber);
     const sameToAyah = Boolean(ap && ap.toAyahNumber === toAyahNumber);
     const sameMode = Boolean(ap && ap.continuousMushaf === continuousMushaf);
@@ -350,8 +405,13 @@ export const TilawaTahsinPanel = forwardRef<TilawaTahsinPanelHandle, TilawaTahsi
     const targetSurah = surahNumber;
     const targetStartAyah = ayahNumber;
     const targetToAyah = toAyahNumber;
-    const isContinuousMushaf = Boolean(continuousMushaf && !targetToAyah);
+    const targetMode: TilawaSessionMode = recitationMode;
+    const targetPronunciation = pronunciationEnabled;
+    const isContinuousMushaf = Boolean(
+      targetMode === 'memorization' && continuousMushaf && !targetToAyah
+    );
     activePassageRef.current = {
+      mode: targetMode,
       surahNumber: targetSurah,
       ayahNumber: targetStartAyah,
       toAyahNumber: targetToAyah,
@@ -360,7 +420,24 @@ export const TilawaTahsinPanel = forwardRef<TilawaTahsinPanelHandle, TilawaTahsi
 
     setErrorMsg(null);
     setProgress(null);
+    setMicLevelPct(0);
     setStatus('loading');
+
+    // Acquire microphone inside the user tap gesture before awaiting model download (iOS Safari fix).
+    let preparedMic: PreparedMicrophone | null = null;
+    try {
+      preparedMic = prepareTilawaMicSync();
+      preparedMicRef.current = preparedMic;
+    } catch (micErr) {
+      abortRef.current = null;
+      startingRef.current = false;
+      activePassageRef.current = null;
+      const msg = formatTilawaErrorMessage(micErr, languageRef.current);
+      setErrorMsg(msg);
+      setStatus('idle');
+      orchestratorRef.current?.handleMicInterruption(msg);
+      return;
+    }
 
     const surahMeta = SURAHS.find((s) => s.number === targetSurah);
     const endAyah = targetToAyah
@@ -369,6 +446,7 @@ export const TilawaTahsinPanel = forwardRef<TilawaTahsinPanelHandle, TilawaTahsi
 
     let localSession: TilawaSession | null = null;
     let localUnsub: (() => void) | null = null;
+    let localEndedUnsub: (() => void) | null = null;
 
     try {
       const tilawa = await loadTilawaEngine({
@@ -385,31 +463,41 @@ export const TilawaTahsinPanel = forwardRef<TilawaTahsinPanelHandle, TilawaTahsi
         },
       });
       if (controller.signal.aborted || runId !== runIdRef.current) {
+        preparedMic.release();
+        if (preparedMicRef.current === preparedMic) preparedMicRef.current = null;
         return;
       }
 
       setCached(true);
       setProgress(null);
 
-      const session = isContinuousMushaf
-        ? tilawa.startMemorization(
-            {
-              from: { surah: targetSurah, ayah: targetStartAyah },
-              to: { surah: 114, ayah: 6 },
-            },
-            { pronunciation: true, confirm: { after: 'next-word' } }
-          )
-        : tilawa.startMemorization(
-            { surah: targetSurah, fromAyah: targetStartAyah, toAyah: endAyah },
-            { pronunciation: true, confirm: { after: 'next-word' } }
-          );
+      const policy = {
+        pronunciation: targetPronunciation,
+        confirm: { after: 'next-word' as const },
+      };
+      const session =
+        targetMode === 'free'
+          ? tilawa.startFreeRecitation(policy)
+          : isContinuousMushaf
+            ? tilawa.startMemorization(
+                {
+                  from: { surah: targetSurah, ayah: targetStartAyah },
+                  to: { surah: 114, ayah: 6 },
+                },
+                policy
+              )
+            : tilawa.startMemorization(
+                { surah: targetSurah, fromAyah: targetStartAyah, toAyah: endAyah },
+                policy
+              );
       localSession = session;
       sessionRef.current = session;
 
       const initial = createInitialTilawaState(
         ++sessionCounterRef.current,
         targetSurah,
-        targetStartAyah
+        targetStartAyah,
+        targetMode
       );
       stateRef.current = initial;
       setSnapshot(initial);
@@ -461,15 +549,44 @@ export const TilawaTahsinPanel = forwardRef<TilawaTahsinPanelHandle, TilawaTahsi
       });
       unsubRef.current = localUnsub;
 
+      localEndedUnsub = session.onEnded(() => {
+        if (runId !== runIdRef.current || sessionRef.current !== session) return;
+        micRef.current = null;
+        sessionRef.current = null;
+        unsubRef.current?.();
+        unsubRef.current = null;
+        onEndedUnsubRef.current = null;
+        startingRef.current = false;
+        activePassageRef.current = null;
+        preparedMicRef.current = null;
+        setMicLevelPct(0);
+        setStatus('idle');
+        setProgress(null);
+        orchestratorRef.current?.setReciting(false);
+      });
+      onEndedUnsubRef.current = localEndedUnsub;
+
       const mic = await tilawa.listen(session, {
+        prepared: preparedMic,
+        onLevel: (db) => {
+          if (runId !== runIdRef.current) return;
+          const now = Date.now();
+          if (now - lastLevelTsRef.current < 80) return;
+          lastLevelTsRef.current = now;
+          const pct = Math.max(0, Math.min(100, Math.round(((db + 55) / 50) * 100)));
+          setMicLevelPct(pct);
+        },
         onError: (err) => {
           if (runId !== runIdRef.current) return;
           setErrorMsg(formatTilawaErrorMessage(err, languageRef.current));
         },
       });
+      preparedMicRef.current = null;
       if (controller.signal.aborted || runId !== runIdRef.current) {
         localUnsub();
+        localEndedUnsub();
         if (unsubRef.current === localUnsub) unsubRef.current = null;
+        if (onEndedUnsubRef.current === localEndedUnsub) onEndedUnsubRef.current = null;
         if (sessionRef.current === session) sessionRef.current = null;
         await mic.stop().catch(() => {});
         return;
@@ -479,8 +596,12 @@ export const TilawaTahsinPanel = forwardRef<TilawaTahsinPanelHandle, TilawaTahsi
       micRef.current = mic;
       setStatus('listening');
     } catch (err) {
+      preparedMic.release();
+      if (preparedMicRef.current === preparedMic) preparedMicRef.current = null;
       localUnsub?.();
+      localEndedUnsub?.();
       if (unsubRef.current === localUnsub) unsubRef.current = null;
+      if (onEndedUnsubRef.current === localEndedUnsub) onEndedUnsubRef.current = null;
       if (localSession) {
         if (sessionRef.current === localSession) sessionRef.current = null;
         await localSession.end().catch(() => {});
@@ -489,6 +610,7 @@ export const TilawaTahsinPanel = forwardRef<TilawaTahsinPanelHandle, TilawaTahsi
       if (runId === runIdRef.current) {
         startingRef.current = false;
         activePassageRef.current = null;
+        setMicLevelPct(0);
         if (!controller.signal.aborted) {
           const msg = formatTilawaErrorMessage(err, languageRef.current);
           setErrorMsg(msg);
@@ -498,7 +620,7 @@ export const TilawaTahsinPanel = forwardRef<TilawaTahsinPanelHandle, TilawaTahsi
         }
       }
     }
-  }, [ayahNumber, c.stageModel, c.stageReference, c.stageWarmup, continuousMushaf, surahNumber, toAyahNumber]);
+  }, [ayahNumber, c.stageModel, c.stageReference, c.stageWarmup, continuousMushaf, pronunciationEnabled, recitationMode, surahNumber, toAyahNumber]);
 
   const toggle = useCallback(() => {
     if (startingRef.current || abortRef.current || micRef.current || sessionRef.current) {
@@ -540,14 +662,19 @@ export const TilawaTahsinPanel = forwardRef<TilawaTahsinPanelHandle, TilawaTahsi
       }
       unsubRef.current?.();
       unsubRef.current = null;
+      onEndedUnsubRef.current?.();
+      onEndedUnsubRef.current = null;
       const mic = micRef.current;
+      const prepared = preparedMicRef.current;
       const sess = sessionRef.current;
       micRef.current = null;
+      preparedMicRef.current = null;
       sessionRef.current = null;
       if (mic) {
         void mic.stop().catch(() => {});
-      } else if (sess) {
-        void sess.end().catch(() => {});
+      } else {
+        prepared?.release();
+        if (sess) void sess.end().catch(() => {});
       }
     };
   }, []);
@@ -577,6 +704,51 @@ export const TilawaTahsinPanel = forwardRef<TilawaTahsinPanelHandle, TilawaTahsi
         )}
       </div>
 
+      {/* Mode & Pronunciation toggles matching yazinsai/tilawa */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="inline-flex rounded-lg bg-[#EEF2EF] dark:bg-[#19221E] p-0.5 text-[11px] font-semibold">
+          <button
+            type="button"
+            disabled={status !== 'idle'}
+            onClick={() => setRecitationMode('memorization')}
+            className={`px-2.5 py-1 rounded-md transition-colors disabled:opacity-60 ${
+              recitationMode === 'memorization'
+                ? 'bg-white dark:bg-[#0D1210] text-[#0F5132] dark:text-[#7BC49A] shadow-xs'
+                : 'text-[#4F5E56] dark:text-[#9FB0A7]'
+            }`}
+          >
+            {c.modeMemorization}
+          </button>
+          <button
+            type="button"
+            disabled={status !== 'idle'}
+            onClick={() => setRecitationMode('free')}
+            className={`px-2.5 py-1 rounded-md transition-colors disabled:opacity-60 ${
+              recitationMode === 'free'
+                ? 'bg-white dark:bg-[#0D1210] text-[#0F5132] dark:text-[#7BC49A] shadow-xs'
+                : 'text-[#4F5E56] dark:text-[#9FB0A7]'
+            }`}
+          >
+            {c.modeFree}
+          </button>
+        </div>
+
+        <label className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#4F5E56] dark:text-[#9FB0A7] cursor-pointer select-none">
+          <input
+            type="checkbox"
+            checked={pronunciationEnabled}
+            disabled={status !== 'idle'}
+            onChange={(e) => setPronunciationEnabled(e.target.checked)}
+            className="rounded border-[#DCE3DD] text-[#0F5132] focus:ring-[#0F5132]/30"
+          />
+          <span>{c.pronunciationLabel}</span>
+        </label>
+      </div>
+
+      {recitationMode === 'free' && status === 'idle' && (
+        <p className="text-[11px] text-[#5E6E66] dark:text-[#8FA097]">{c.modeHintFree}</p>
+      )}
+
       {progress && status === 'loading' && (
         <div className="space-y-1">
           <div className="flex items-center justify-between text-[11px] text-[#4F5E56] dark:text-[#9FB0A7]">
@@ -589,6 +761,45 @@ export const TilawaTahsinPanel = forwardRef<TilawaTahsinPanelHandle, TilawaTahsi
               style={{ width: `${progress.pct}%` }}
             />
           </div>
+        </div>
+      )}
+
+      {status === 'listening' && (
+        <div className="flex items-center gap-2.5 text-[11px]">
+          <div className="flex-1 h-1.5 rounded-full bg-[#E6ECE7] dark:bg-[#1E2823] overflow-hidden">
+            <div
+              className="h-full bg-[#0F5132] dark:bg-[#7BC49A] transition-all duration-75"
+              style={{ width: `${micLevelPct}%` }}
+            />
+          </div>
+          <span
+            className={`font-semibold shrink-0 ${
+              snapshot?.trackerState === 'locked'
+                ? 'text-emerald-700 dark:text-emerald-300'
+                : snapshot?.trackerState === 'ambiguous'
+                  ? 'text-amber-700 dark:text-amber-300'
+                  : 'text-sky-700 dark:text-sky-300'
+            }`}
+          >
+            {snapshot?.trackerState === 'locked'
+              ? c.stateLocked
+              : snapshot?.trackerState === 'ambiguous'
+                ? c.stateAmbiguous
+                : snapshot?.trackerState === 'lost'
+                  ? c.stateLost
+                  : c.stateAcquiring}
+          </span>
+        </div>
+      )}
+
+      {snapshot?.away && (
+        <div className="rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50/80 dark:bg-amber-950/30 px-3 py-2 text-[11px] text-amber-900 dark:text-amber-200">
+          {c.awayPrefix}{' '}
+          <strong>
+            {SURAHS.find((s) => s.number === snapshot.away!.surah)?.name ?? `QS. ${snapshot.away.surah}`}:
+            {snapshot.away.ayah}
+          </strong>{' '}
+          {c.awaySuffix}
         </div>
       )}
 
@@ -639,6 +850,11 @@ export const TilawaTahsinPanel = forwardRef<TilawaTahsinPanelHandle, TilawaTahsi
             {skippedCount > 0 && (
               <span className="text-orange-700 dark:text-orange-300 tabular-nums">
                 {c.skipped}: <strong>{skippedCount}</strong>
+              </span>
+            )}
+            {snapshot.ayahsRecited.size > 0 && (
+              <span className="text-[#4F5E56] dark:text-[#9FB0A7] tabular-nums">
+                {c.ayahsCount}: <strong>{snapshot.ayahsRecited.size}</strong>
               </span>
             )}
           </div>

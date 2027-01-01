@@ -948,6 +948,7 @@ export const TadarusView: React.FC = () => {
   const scheduleAutoAdvanceOnPassRef = useRef<((fromSurah: number, fromAyah: number, delayMs?: number) => void) | null>(null);
   const nabrActiveRef = useRef(false);
   const tilawaActiveRef = useRef(false);
+  const tilawaAutoJumpRef = useRef<number | null>(null);
   const tilawaPrevStatusRef = useRef<'idle' | 'loading' | 'listening' | 'finishing'>('idle');
   const tajweedPrevListeningRef = useRef(false);
   const activeEngineRef = useRef(activeEngine);
@@ -1226,7 +1227,12 @@ export const TadarusView: React.FC = () => {
     if (!resumeAutoPlay) {
       stopQariPlayback();
     }
-    tilawaPanelRef.current?.stop();
+    const isTilawaFreeJump = tilawaAutoJumpRef.current === selectedSurah;
+    if (isTilawaFreeJump) {
+      tilawaAutoJumpRef.current = null;
+    } else {
+      tilawaPanelRef.current?.stop();
+    }
     fetchSurahAyahs(selectedSurah).then((res) => {
       if (!active) return;
       setAyahs(res.ayahs);
@@ -1244,7 +1250,9 @@ export const TadarusView: React.FC = () => {
       setEngineResult(null);
       setEngineRef(null);
       setNabrState(null);
-      setTilawaState(null);
+      if (!isTilawaFreeJump) {
+        setTilawaState(null);
+      }
       setGeminiFocusMap({});
       setGeminiFocusRef(null);
       followAyahRef.current = { surahNumber: selectedSurah, ayahNumber: targetNum };
@@ -2048,6 +2056,9 @@ export const TadarusView: React.FC = () => {
         setMushafFocusRef((prev) => {
           if (!prev) return { surahNumber: parsed.surah, ayahNumber: parsed.ayah };
           if (prev.surahNumber === parsed.surah && prev.ayahNumber === parsed.ayah) return prev;
+          if (tilawaState.mode === 'free' && tilawaState.trackerState === 'locked') {
+            return { surahNumber: parsed.surah, ayahNumber: parsed.ayah };
+          }
           if (prev.surahNumber === parsed.surah && parsed.ayah === prev.ayahNumber + 1) {
             return { surahNumber: parsed.surah, ayahNumber: parsed.ayah };
           }
@@ -2060,6 +2071,14 @@ export const TadarusView: React.FC = () => {
         const raf = window.requestAnimationFrame(() => ensureAyahInView(parsed.surah, parsed.ayah));
         return () => window.cancelAnimationFrame(raf);
       }
+      if (tilawaState.mode === 'free' && tilawaState.trackerState === 'locked') {
+        const targetMeta = SURAHS.find((s) => s.number === parsed.surah);
+        if (targetMeta?.startPage && targetMeta.startPage !== mushafPage) {
+          setMushafPage(targetMeta.startPage);
+          setMushafFocusRef({ surahNumber: parsed.surah, ayahNumber: parsed.ayah });
+        }
+        return;
+      }
       const lastPageAyah = mushafAyahs[mushafAyahs.length - 1];
       const movedPastPage =
         lastPageAyah &&
@@ -2071,11 +2090,24 @@ export const TadarusView: React.FC = () => {
       return;
     }
 
-    if (parsed.surah !== selectedSurah) return;
+    if (parsed.surah !== selectedSurah) {
+      if (tilawaState.mode === 'free' && tilawaState.trackerState === 'locked') {
+        tilawaAutoJumpRef.current = parsed.surah;
+        setPendingJumpAyah(parsed.ayah);
+        setSelectedSurah(parsed.surah);
+      }
+      return;
+    }
     if (studioMode === 'focus') {
-      if (parsed.ayah !== selectedAyahNum) return;
+      if (tilawaState.mode === 'free' && tilawaState.trackerState === 'locked' && parsed.ayah !== selectedAyahNum) {
+        setSelectedAyahNum(parsed.ayah);
+      } else if (parsed.ayah !== selectedAyahNum) {
+        return;
+      }
     } else if (studioMode === 'live') {
-      if (parsed.ayah === selectedAyahNum + 1) {
+      if (tilawaState.mode === 'free' && tilawaState.trackerState === 'locked' && parsed.ayah !== selectedAyahNum) {
+        setSelectedAyahNum(parsed.ayah);
+      } else if (parsed.ayah === selectedAyahNum + 1) {
         setSelectedAyahNum(parsed.ayah);
       } else if (parsed.ayah !== selectedAyahNum) {
         return;
@@ -4699,6 +4731,69 @@ export const TadarusView: React.FC = () => {
                       </span>
                     )}
                   </p>
+                </div>
+              )}
+
+            {/* Compact live Tilawa status / away ribbon when sheet is closed */}
+            {!classicSheetOpen &&
+              activeEngine === 'tilawa' &&
+              tilawaLiveStatus === 'listening' &&
+              tilawaState &&
+              (tilawaState.away ||
+                tilawaState.trackerState === 'acquiring' ||
+                tilawaState.trackerState === 'ambiguous') && (
+                <div
+                  className={`fixed left-1/2 -translate-x-1/2 w-[min(92vw,30rem)] rounded-2xl border px-3.5 py-2 flex items-center justify-between gap-2 text-[11px] backdrop-blur-md shadow-lg ${
+                    tilawaState.away
+                      ? 'border-amber-200 dark:border-amber-900/60 bg-amber-50/95 dark:bg-amber-950/90 text-amber-900 dark:text-amber-100'
+                      : 'border-sky-200/80 dark:border-sky-800/60 bg-white/95 dark:bg-[#131A17]/95 text-sky-800 dark:text-sky-200'
+                  } ${fullscreenPopup ? 'bottom-22 z-[54]' : 'bottom-38 lg:bottom-24 z-[29]'}`}
+                >
+                  <span className="inline-flex items-center gap-1.5 font-semibold">
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full animate-pulse ${
+                        tilawaState.away ? 'bg-amber-500' : 'bg-sky-500'
+                      }`}
+                    />
+                    {tilawaState.away ? (
+                      <span>
+                        {language === 'en'
+                          ? `Heard at ${SURAHS.find((s) => s.number === tilawaState.away!.surah)?.name ?? `QS. ${tilawaState.away.surah}`}:${tilawaState.away.ayah}`
+                          : language === 'ar'
+                            ? `سُمع في ${SURAHS.find((s) => s.number === tilawaState.away!.surah)?.name ?? tilawaState.away.surah}:${tilawaState.away.ayah}`
+                            : `Terdeteksi di ${SURAHS.find((s) => s.number === tilawaState.away!.surah)?.name ?? `QS. ${tilawaState.away.surah}`}:${tilawaState.away.ayah}`}
+                      </span>
+                    ) : tilawaState.trackerState === 'ambiguous' ? (
+                      <span>
+                        {language === 'en'
+                          ? 'Confirming ayah position…'
+                          : language === 'ar'
+                            ? 'تأكيد موضع الآية…'
+                            : 'Memastikan posisi ayat…'}
+                      </span>
+                    ) : (
+                      <span>
+                        {language === 'en'
+                          ? 'Listening — finding ayah…'
+                          : language === 'ar'
+                            ? 'يستمع — جارٍ تحديد الآية…'
+                            : 'Mendengarkan — mencari ayat…'}
+                      </span>
+                    )}
+                  </span>
+                  <span className="text-[10px] opacity-75 shrink-0">
+                    {tilawaState.mode === 'free'
+                      ? language === 'en'
+                        ? 'Find by Reciting'
+                        : language === 'ar'
+                          ? 'تلاوة حرة'
+                          : 'Tilawah Bebas'
+                      : language === 'en'
+                        ? 'Memorization'
+                        : language === 'ar'
+                          ? 'حفظ'
+                          : 'Hafalan'}
+                  </span>
                 </div>
               )}
 

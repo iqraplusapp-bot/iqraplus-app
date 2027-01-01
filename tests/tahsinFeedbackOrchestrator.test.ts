@@ -500,13 +500,16 @@ async function run() {
     const typeCheckState = (s: import('../src/lib/tilawaClient').TilawaWordHighlightState) => s;
     const baseState = typeCheckState({
       sessionId: 3,
+      mode: 'memorization',
       surahNumber: 1,
       startAyah: 1,
       confirmedKeys: new Set(['1:1:1', '1:1:2']),
       pendingKeys: new Set<string>(),
       skippedKeys: new Set(['1:1:4']),
       incorrectKeys: new Set(['1:1:3']),
+      ayahsRecited: new Set(['1:1']),
       mistakesByKey: new Map(),
+      supportedClasses: [],
       mistakes: [
         {
           id: 'm_due',
