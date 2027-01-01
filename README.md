@@ -110,7 +110,7 @@ Salin `.env.example` ke `.env.local` (untuk pengembangan lokal) atau atur melalu
 | `KALIMAT_API_KEY` | Server / Secrets | Opsional. Mengaktifkan pencarian semantik Kalimat.dev di RAG AI Ustadz. |
 | `ISLAMIC_APP_API_URL` | Server / Secrets | Opsional. Endpoint HTTPS referensi tambahan Islamic.app untuk RAG AI Ustadz. |
 | `ISLAMIC_APP_API_KEY` | Server / Secrets | Opsional. Bearer token untuk `ISLAMIC_APP_API_URL`. |
-| `GEMINI_API_KEY` | Server / Secrets | Legacy, hanya digunakan oleh `POST /api/ai/tts` (browser otomatis fallback ke `speechSynthesis` jika tidak tersedia). |
+| `GEMINI_API_KEY` | Server / Secrets | Kunci API server-side untuk **AI Coach · Gemini** (`POST /api/ai/tahsin`) dan **Ulasan Ustadz AI · Gemini** (`POST /api/ai/tutor-voice`, teks & suara komentar). |
 | `VITE_QURANLAB_KEY` | `.env.local` / Build env | Web SDK key Quran Lab berawalan `qlk_v1_...` (dikunci ke origin HTTPS). Jangan gunakan setup token (`qls_v1_...`) atau assistant token (`qla_v1_...`). |
 | `NABR_API_KEY` | Server / Secrets | Kunci API server-side untuk proxy WebSocket Nabr Pro (`/api/nabr/ws`). Tidak pernah diekspos ke browser. |
 | `NABR_WS_URL` | Server / Secrets | Opsional. Default: `wss://api.qurani.ai/v2`. Protokol `http(s)` dinormalisasi ke `ws(s)`. |
@@ -184,11 +184,13 @@ Verifikasi manual dengan Surah Al-Fatihah: masuk sebagai akun Pro / admin testin
 | `GET` | `/api/admin/nabr-diagnostics` | Diagnostik Nabr khusus administrator terverifikasi (boolean saja, tanpa secret). Non-admin mendapat `403`. |
 | `GET` | `/api/nabr/status` | Status konfigurasi proxy Nabr (`configured`, `protocol: \"wss-msgpack-v2\"`). |
 | `WS` | `/api/nabr/ws` | Bridge WebSocket audio WAV ↔ MessagePack Nabr (memerlukan Firebase ID token dengan `subscriptionTier: \"pro\"` atau entitlement `admin_pro_access`). |
-| `POST` | `/api/ai/tutor` | Penjelasan pedagogis hasil `tajweedEngine.ts` melalui OpenRouter Free (patuh NPL-1.3). |
+| `POST` | `/api/ai/tahsin` | Analisis bacaan multimodal **AI Coach · Gemini** (`gemini-helium` / `GEMINI_API_KEY`). |
+| `POST` | `/api/ai/tutor` | Penjelasan pedagogis hasil `tajweedEngine.ts` melalui OpenRouter Free (patuh NPL-1.3, fallback otomatis). |
+| `POST` | `/api/ai/tutor-voice` | Ulasan **Ustadz AI / AI Tutor · Gemini** dari temuan terkonfirmasi TajweedFormer / Nabr Live (patuh NPL-1.3). |
 | `POST` | `/api/ai/tafhim` | Penjelasan kosakata, akar kata, hikmah, dan aksi harian ayat (OpenRouter Free). |
 | `POST` | `/api/ai/hadith-explain` | Penjelasan singkat hikmah hadits (OpenRouter Free). |
 | `POST` | `/api/ai/ustadz` | Tanya jawab Islami berbasis RAG + OpenRouter Free dengan sitasi terverifikasi. |
-| `POST` | `/api/ai/tts` | Legacy sintesis suara Arab via Gemini (`audio/wav`); frontend fallback ke browser `speechSynthesis`. |
+| `POST` | `/api/ai/tts` | Legacy endpoint (dinonaktifkan; contoh bacaan Qur'an memakai audio Qari terverifikasi). |
 
 ---
 
@@ -200,7 +202,7 @@ Verifikasi manual dengan Surah Al-Fatihah: masuk sebagai akun Pro / admin testin
 - **Akun Pro Nabr:** Set field `subscriptionTier: \"pro\"` pada dokumen `users/{uid}` melalui Firebase Console atau backend tepercaya (klien tidak dapat mengubah field ini).
 - **Akses Uji Pro Admin (`admin_pro_access`):** Tambahkan UID Firebase administrator ke `ADMIN_UIDS` (atau email terverifikasi ke `ADMIN_EMAILS`) pada environment server. Server memverifikasi Firebase ID token lalu menghitung entitlement ini secara dinamis; tidak ada field baru di Firestore dan tidak ada bypass yang bisa diaktifkan dari browser. Jika daftar kosong, tidak ada yang menerima akses admin (fail closed).
 - **Quran Lab SDK:** Pastikan origin domain produksi terdaftar pada web key (`qlk_v1_...`) dan `VITE_QURANLAB_KEY` diset pada environment build produksi.
-- **Kompatibilitas Vercel (Keterbatasan WebSocket Nabr):** `vercel.json` membangun SPA statis (`vite build` → `dist`) dan mengarahkan seluruh `/api/*` ke Vercel Function `api/index.ts`. Perlu diperhatikan bahwa **proxy WebSocket `/api/nabr/ws` tidak ideal pada fungsi serverless standar** karena koneksi WebSocket panjang memerlukan Fluid compute dan dapat diputus saat batas durasi fungsi tercapai (klien Nabr akan mencoba *reconnect* hingga 3×). Untuk sesi Nabr Live penuh tanpa putus, jalankan `server/dev.ts` / server Node persisten (mis. Cloud Run, Railway, Fly.io, atau Render). **TajweedFormer** tidak terpengaruh karena berjalan langsung di perangkat pengguna.
+- **Kompatibilitas Vercel (Keterbatasan WebSocket Nabr):** `vercel.json` membangun SPA statis (`vite build` → `dist`), menyediakan *SPA fallback* ke `/index.html`, mengatur `maxDuration: 60` untuk `api/index.ts`, dan mengarahkan seluruh `/api/*` ke Vercel Function `api/index.ts`. Pastikan `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `VITE_QURANLAB_KEY`, `NABR_API_KEY`, dan `ADMIN_UIDS` / `ADMIN_EMAILS` diset pada **Vercel Environment Variables** (lalu *redeploy*). Perlu diperhatikan bahwa **proxy WebSocket `/api/nabr/ws` tidak ideal pada fungsi serverless standar** karena koneksi WebSocket panjang memerlukan Fluid compute dan dapat diputus saat batas durasi fungsi tercapai (klien Nabr akan mencoba *reconnect* hingga 3×). Untuk sesi Nabr Live penuh tanpa putus, jalankan `server/dev.ts` / server Node persisten (mis. Cloud Run, Railway, Fly.io, atau Render). **TajweedFormer** tidak terpengaruh karena berjalan langsung di perangkat pengguna.
 
 ---
 
