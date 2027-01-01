@@ -160,6 +160,8 @@ npx eslint firestore.rules
 
 Untuk menguji klip sampel TajweedFormer tanpa mikrofon, buka URL HTTPS yang terdaftar dengan query `?quranlab-sample`.
 
+**Cek Vektor Engine (live):** di mode pengembangan / `?quranlab-sample`, tombol **Cek Vektor Engine** pada panel TajweedFormer menjalankan pemeriksaan live `ref/engine.md`: memutar setiap klip sampel model pada CPU engine di setiap konteks berkas vektor (`tests/fixtures/engine-vectors-v4.0.json`), membaca lima head dari `session.finish()`, menjalankan `src/lib/tajweedEngine.ts` dengan `model.calibration` + `model.reference`, lalu membandingkan hasilnya dengan kasus konteks tersebut (termasuk kasus `mutated` dan `probe`). Hasilnya tampil di halaman (`data-testid="quranlab-livecheck"`) dan konsol. Kasus klip `apple-bundled` yang tidak ada pada `model.sampleClips` web dilewati.
+
 ### Nabr Live Word Tracking (Pro)
 
 `src/lib/nabrTracker.ts` memetakan event `TILAWA_RESULT` Nabr v2 ke id kata stabil `surah:ayah:word` (1-based, sesuai edisi kata-per-kata Hafs):

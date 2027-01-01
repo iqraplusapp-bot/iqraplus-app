@@ -1,5 +1,5 @@
 import React, { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
-import { AlertCircle, CheckCircle2, Loader2, Mic, Play, Repeat, Send, Sparkles, Square, Stethoscope, Volume2, VolumeX } from 'lucide-react';
+import { AlertCircle, CheckCircle2, ClipboardCheck, Loader2, Mic, Play, Repeat, Send, Sparkles, Square, Stethoscope, Volume2, VolumeX } from 'lucide-react';
 import { useApp } from '../contexts/AppContext';
 import { SURAHS } from '../data/surahs';
 import { getVerifiedAyahAudioUrls } from '../lib/qariAudio';
@@ -18,6 +18,7 @@ import {
   type TajweedSession,
 } from '../lib/tajweedFormer';
 import { runFeedbackEngine, type EngineResult } from '../lib/tajweedEngine';
+import { runEngineVectorsLiveCheck, type LiveCheckReport } from '../lib/engineVectorsLiveCheck';
 import {
   TahsinFeedbackOrchestrator,
   type FeedbackPolicyMode,
@@ -58,6 +59,7 @@ const COPY = {
     listening: 'Mendengarkan…',
     sample: 'Coba Klip Sampel',
     diagnose: 'Diagnosa SDK',
+    liveCheck: 'Cek Vektor Engine',
     notConfigured: 'Tambahkan VITE_QURANLAB_KEY (web key qlk_v1_...) di .env.local untuk mengaktifkan TajweedFormer.',
     wrongKeyType: 'VITE_QURANLAB_KEY berisi token setup/asisten, bukan web SDK key (qlk_v1_...). Perbarui VITE_QURANLAB_KEY di Settings > Secrets.',
     settledLabel: 'Terekam',
@@ -94,6 +96,7 @@ const COPY = {
     listening: 'Listening…',
     sample: 'Play Sample Clip',
     diagnose: 'Diagnose SDK',
+    liveCheck: 'Check Engine Vectors',
     notConfigured: 'Add VITE_QURANLAB_KEY (web key qlk_v1_...) to .env.local to enable TajweedFormer.',
     wrongKeyType: 'VITE_QURANLAB_KEY holds a setup/assistant token instead of a web SDK key (qlk_v1_...). Update VITE_QURANLAB_KEY in Settings > Secrets.',
     settledLabel: 'Heard',
@@ -130,6 +133,7 @@ const COPY = {
     listening: 'جارٍ الاستماع…',
     sample: 'تشغيل مقطع تجريبي',
     diagnose: 'تشخيص SDK',
+    liveCheck: 'فحص متجهات المحرّك',
     notConfigured: 'أضف VITE_QURANLAB_KEY (مفتاح الويب qlk_v1_...) في .env.local لتفعيل TajweedFormer.',
     wrongKeyType: 'يحتوي VITE_QURANLAB_KEY على رمز إعداد بدلاً من مفتاح SDK للويب (qlk_v1_...). حدّثه في الإعدادات.',
     settledLabel: 'ما سُمع',
@@ -206,6 +210,9 @@ export const TajweedFormerPanel = forwardRef<TajweedFormerPanelHandle, TajweedFo
   const [orchSnap, setOrchSnap] = useState<OrchestratorSnapshot | null>(null);
   const [questionDraft, setQuestionDraft] = useState('');
   const [diagnosis, setDiagnosis] = useState<TajweedDiagnosis | null>(null);
+  const [liveCheck, setLiveCheck] = useState<LiveCheckReport | null>(null);
+  const [liveCheckRunning, setLiveCheckRunning] = useState(false);
+  const [liveCheckProgress, setLiveCheckProgress] = useState('');
   const [activeClipName, setActiveClipName] = useState<string | null>(null);
   const [downloadPct, setDownloadPct] = useState<number | null>(null);
   const [hiddenNotice, setHiddenNotice] = useState(false);
@@ -525,6 +532,32 @@ export const TajweedFormerPanel = forwardRef<TajweedFormerPanelHandle, TajweedFo
     }
   };
 
+  const handleRunLiveCheck = async () => {
+    if (liveCheckRunning) return;
+    setErrorMsg(null);
+    setLiveCheck(null);
+    setLiveCheckRunning(true);
+    setLiveCheckProgress('');
+    try {
+      const report = await runEngineVectorsLiveCheck({
+        onProgress: (p) => setLiveCheckProgress(p.label),
+      });
+      setLiveCheck(report);
+      console.info(
+        report.skipped
+          ? `[QuranLab] live check: ${report.skipped}`
+          : `[QuranLab] live check: tested=${report.tested}, passed=${report.passed}, failed=${report.failed}, skipped=${report.skippedCases}`,
+        report
+      );
+    } catch (err) {
+      setErrorMsg(formatTajweedError(err));
+      console.error('[QuranLab] live check failed:', err);
+    } finally {
+      setLiveCheckRunning(false);
+      setLiveCheckProgress('');
+    }
+  };
+
   useEffect(() => {
     if (autoRunSample && showSampleControl && configured && !autoRanRef.current) {
       autoRanRef.current = true;
@@ -675,6 +708,19 @@ export const TajweedFormerPanel = forwardRef<TajweedFormerPanelHandle, TajweedFo
               >
                 <Stethoscope className="w-3.5 h-3.5" />
                 <span>{c.diagnose}</span>
+              </button>
+              <button
+                type="button"
+                disabled={status !== 'idle' || !configured || liveCheckRunning}
+                onClick={handleRunLiveCheck}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[#CFD8D1] dark:border-[#2C3A33] px-3 py-2 text-xs font-medium text-[#17211C] dark:text-[#EEF2EE] hover:bg-[#F3F6F4] dark:hover:bg-[#1B2420] disabled:opacity-50 transition-colors"
+              >
+                {liveCheckRunning ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <ClipboardCheck className="w-3.5 h-3.5" />
+                )}
+                <span>{liveCheckRunning ? liveCheckProgress || c.liveCheck : c.liveCheck}</span>
               </button>
             </>
           )}
@@ -896,6 +942,34 @@ export const TajweedFormerPanel = forwardRef<TajweedFormerPanelHandle, TajweedFo
           className="text-[11px] font-mono bg-[#F3F6F4] dark:bg-[#0D1210] border border-[#DCE3DD] dark:border-[#24302A] rounded-xl p-3 overflow-x-auto text-[#17211C] dark:text-[#C4D0C9]"
         >
           {JSON.stringify(diagnosis, null, 2)}
+        </pre>
+      )}
+
+      {liveCheck && (
+        <pre
+          data-testid="quranlab-livecheck"
+          className="text-[11px] font-mono bg-[#F3F6F4] dark:bg-[#0D1210] border border-[#DCE3DD] dark:border-[#24302A] rounded-xl p-3 overflow-x-auto text-[#17211C] dark:text-[#C4D0C9]"
+        >
+          {liveCheck.skipped
+            ? liveCheck.skipped
+            : JSON.stringify(
+                {
+                  ok: liveCheck.ok,
+                  model: `${liveCheck.modelVersion} (${liveCheck.modelBuild.slice(0, 12)})`,
+                  contexts: liveCheck.contexts,
+                  takes: liveCheck.clipRuns.length,
+                  tested: liveCheck.tested,
+                  passed: liveCheck.passed,
+                  failed: liveCheck.failed,
+                  skipped: liveCheck.skippedCases,
+                  maxLlrDiff: liveCheck.maxLlrDiff,
+                  maxProbDiff: liveCheck.maxProbDiff,
+                  maxRatioDiff: liveCheck.maxRatioDiff,
+                  failures: liveCheck.failures.slice(0, 12),
+                },
+                null,
+                2
+              )}
         </pre>
       )}
 
