@@ -8,5 +8,6 @@ coverage/
 .env*
 !.env.example
 .agents/skills/quranlab-sdk/quranlab-sdk.checked
+v0_memories/
 
 .vercel
